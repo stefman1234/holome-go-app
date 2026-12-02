@@ -1,0 +1,57 @@
+# HoloMe GO (Android)
+
+A full-screen kiosk app for standard Android tablets and phones that opens
+[omar.byond.asia/holomego](https://omar.byond.asia/holomego/hotel): eight demo venues, each with its
+own digital-human guide (hotel, events, mall, restaurant, museum, theme park, transport, BYOND).
+
+- Package `asia.byond.holomego`, Android 8 or later, portrait.
+- Opens `https://omar.byond.asia/holomego/hotel` at first.
+- **Hold the top-left corner for 3 seconds** for the menu: choose one of the eight demos, change the
+  server address, save and reload, check for (or install) an update, or exit.
+- Back does nothing. A page that fails to load retries every 10 seconds, and a crashed web engine
+  restarts.
+- Inside the page, tap the HoloMe GO wordmark five times and enter the PIN for the staff screen.
+
+## Download
+
+[omar.byond.asia/holomegoapk](https://omar.byond.asia/holomegoapk) always gives the latest
+`HoloMeGO.apk` from this repository's releases. On a new tablet, allow installs from the browser
+you downloaded it with when Android asks.
+
+## Updates
+
+Every push to `main` runs [.github/workflows/release.yml](.github/workflows/release.yml), which
+builds a signed APK and publishes it as the latest release with a `version.json` (version, download
+link, SHA-256).
+
+The app reads
+`https://github.com/stefman1234/holome-go-app/releases/latest/download/version.json` a minute
+after it starts and then every ten minutes. When there is a newer build it downloads it in the
+background and checks its SHA-256. Once nobody is using the kiosk (the start screen untouched for a
+minute, or no touch at all for five minutes), it asks:
+
+> **Update available** — HoloMe GO 1.x is downloaded and checked. Install it now?
+> **Install now** · **Later**
+
+- **Install now** installs it; the app closes and reopens by itself in a few seconds. The first time,
+  Android may ask to allow installs from this app: switch it on, then go back. On Android 8–11
+  Android also shows its own **Update** prompt.
+- **Later** asks again in two hours. The corner menu's **Install update** installs it any time.
+- If nobody answers within two minutes, the question closes and comes back in half an hour.
+
+Versions are `1.<workflow run number>`; the version code is the run number plus one.
+
+## Building
+
+```bash
+./build.sh
+```
+
+Without Gradle: aapt2 → javac → d8 → zipalign → apksigner, with JDK 17+ (Homebrew's
+`openjdk@21` is picked up automatically), Android build-tools 37.0.0 and platform android-34. It
+writes `dist/HoloMeGO.apk`.
+
+The signing key must stay the same for every build, or Android refuses the update. It is not in
+this repository: CI reads it from the `KEYSTORE_B64` (base64 of the keystore) and
+`KEYSTORE_PASSWORD` secrets. A local build without `KEYSTORE`/`KS_PASS` uses a throwaway
+`debug.keystore` beside `build.sh`, which can't update a tablet that has the released app.

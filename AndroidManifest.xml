@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HoloMe GO: the omar.byond.asia/holomego/<demo> kiosk full screen on a standard Android tablet
+     or phone. Microphone for talking to the guide; no camera. It updates itself from this
+     repository's GitHub releases (Updater.java). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="asia.byond.holomego"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Self-update (Updater.java). The first lets the app hand a downloaded update to Android's
+         installer; from Android 12 the second lets an app update itself without Android's own
+         prompt, once staff have tapped Install now in the app. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+
+    <application
+        android:label="HoloMe GO 1.0"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="true">
+        <!-- configChanges: turning the tablet must not reload the page (and restart the avatar).
+             The page is a 1080 x 1920 portrait stage, so the activity stays portrait. -->
+        <activity
+            android:name="asia.byond.holomego.MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorPortrait"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Reopens the app after an update replaced it. -->
+        <receiver android:name="asia.byond.holomego.UpdatedReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

@@ -1,0 +1,77 @@
+# Every push to main builds a signed HoloMe GO APK and publishes it as the latest GitHub release,
+# with version.json beside it. Tablets check that file every ten minutes (Updater.java), download a
+# newer build in the background, and ask "Install now / Later" once nobody is using the kiosk.
+# omar.byond.asia/holomegoapk sends people to the latest HoloMeGO.apk here.
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Android build tools
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "build-tools;37.0.0" "platforms;android-34" > /dev/null
+
+      - name: Version
+        # 1.<run number>; the version code is one higher, so the first release (1.1, code 2) is
+        # newer than a hand-installed 1.0 (code 1).
+        run: |
+          echo "VERSION_CODE=$((GITHUB_RUN_NUMBER + 1))" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=1.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo "The KEYSTORE_B64 secret is missing" >&2; exit 1; fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/holomego.keystore"
+          echo "KEYSTORE=$RUNNER_TEMP/holomego.keystore" >> "$GITHUB_ENV"
+
+      - name: Build
+        env:
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KS_PASS" ]; then echo "The KEYSTORE_PASSWORD secret is missing" >&2; exit 1; fi
+          ./build.sh
+
+      - name: version.json
+        run: |
+          tag="v$VERSION_NAME"
+          apk="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/HoloMeGO.apk"
+          sha=$(sha256sum dist/HoloMeGO.apk | cut -d' ' -f1)
+          printf '{"versionCode":%d,"versionName":"%s","apk":"%s","sha256":"%s","commit":"%s"}\n' \
+            "$VERSION_CODE" "$VERSION_NAME" "$apk" "$sha" "$GITHUB_SHA" > dist/version.json
+          cat dist/version.json
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git log -1 --format='%B' > "$RUNNER_TEMP/notes.txt"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/HoloMeGO.apk dist/version.json --clobber
+          else
+            gh release create "$TAG" dist/HoloMeGO.apk dist/version.json \
+              --title "HoloMe GO $VERSION_NAME" --notes-file "$RUNNER_TEMP/notes.txt" \
+              --target "$GITHUB_SHA" --latest
+          fi
