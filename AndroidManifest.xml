@@ -16,6 +16,10 @@
          prompt, once staff have tapped Install now in the app. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- Android (10 and later) won't let an app open itself from the background, which is what it
+         has to do after an update replaced it. "Display over other apps", allowed once by staff
+         from the corner menu, lifts that, so the kiosk comes back by itself. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
         android:label="HoloMe GO 1.0"

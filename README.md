@@ -5,7 +5,8 @@ A full-screen kiosk app for standard Android tablets and phones that opens
 own digital-human guide (hotel, events, mall, restaurant, museum, theme park, transport, BYOND).
 
 - Package `asia.byond.holomego`, Android 8 or later, portrait.
-- Opens `https://omar.byond.asia/holomego/hotel` at first.
+- Opens `https://omar.byond.asia/holomego/hotel` at first. **End**, or 30 seconds with nobody using it,
+  goes to the menu of every demo (`/holomego`), where a tap opens any of them.
 - **Hold the top-left corner for 3 seconds** for the menu: choose one of the eight demos, change the
   server address, save and reload, check for (or install) an update, or exit.
 - Back does nothing. A page that fails to load retries every 10 seconds, and a crashed web engine
@@ -27,8 +28,8 @@ link, SHA-256).
 The app reads
 `https://github.com/stefman1234/holome-go-app/releases/latest/download/version.json` a minute
 after it starts and then every ten minutes. When there is a newer build it downloads it in the
-background and checks its SHA-256. Once nobody is using the kiosk (the start screen untouched for a
-minute, or no touch at all for five minutes), it asks:
+background and checks its SHA-256. Once nobody is using the kiosk (the start screen or the menu of
+every demo untouched for a minute, or no touch at all for five minutes), it asks:
 
 > **Update available** — HoloMe GO 1.x is downloaded and checked. Install it now?
 > **Install now** · **Later**
@@ -36,6 +37,11 @@ minute, or no touch at all for five minutes), it asks:
 - **Install now** installs it; the app closes and reopens by itself in a few seconds. The first time,
   Android may ask to allow installs from this app: switch it on, then go back. On Android 8–11
   Android also shows its own **Update** prompt.
+- **Set up once per tablet:** from Android 10, an app may only reopen itself after an update if it
+  may *Display over other apps*. Hold the top-left corner, tap **Allow reopening after updates**, and
+  switch HoloMe GO on. (Or over USB:
+  `adb shell appops set asia.byond.holomego SYSTEM_ALERT_WINDOW allow`.) The corner menu shows
+  whether it's on. Without it the update still installs, but someone has to open the app again.
 - **Later** asks again in two hours. The corner menu's **Install update** installs it any time.
 - If nobody answers within two minutes, the question closes and comes back in half an hour.
 

@@ -6,8 +6,9 @@ import android.content.Intent;
 
 /**
  * After an update replaces the app, Android stops it. This opens it again, so the tablet goes
- * back to the HoloMe GO page by itself. (The install result usually reopens it first; this is
- * the fallback, and Android may refuse it while another app is in front.)
+ * back to the HoloMe GO page by itself. From Android 10 that needs "Display over other apps"
+ * (MainActivity.canReopenItself, switched on once from the corner menu); without it Android
+ * refuses, and someone has to open the app again.
  */
 public class UpdatedReceiver extends BroadcastReceiver {
     @Override

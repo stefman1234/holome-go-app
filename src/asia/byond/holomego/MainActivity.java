@@ -12,12 +12,14 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.InputType;
 import android.util.Log;
 import android.view.MotionEvent;
@@ -67,7 +69,7 @@ public class MainActivity extends Activity {
     static final long UPDATE_FIRST_CHECK_MS = 60_000;
     static final long UPDATE_EVERY_MS = 10 * 60_000;
     static final long UPDATE_IDLE_POLL_MS = 30_000;
-    static final long QUIET_ON_START_MS = 60_000;      // on the start screen, no touch this long is idle
+    static final long QUIET_ON_START_MS = 60_000;      // on the start screen or the menu, no touch this long is idle
     static final long QUIET_ANYWHERE_MS = 5 * 60_000;  // anywhere else (not the staff screen)
     static final long UPDATE_LATER_MS = 2 * 3600_000;  // after Later, ask again this much later
     static final long UPDATE_UNANSWERED_MS = 2 * 60_000;    // an unanswered question closes itself
@@ -103,6 +105,8 @@ public class MainActivity extends Activity {
     String url() { return server().replaceAll("/+$", "") + "/holomego/" + demo(); }
 
     boolean hasMic() { return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED; }
+    /** After an update Android stops the app; from Android 10 it may only reopen itself with "Display over other apps". */
+    boolean canReopenItself() { return Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this); }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -286,7 +290,8 @@ public class MainActivity extends Activity {
         box.setPadding(pad, pad, pad, pad);
 
         TextView info = new TextView(this);
-        info.setText("HoloMe GO " + versionName() + "\nShowing " + url() + "\nMicrophone: " + (hasMic() ? "allowed" : "not allowed"));
+        info.setText("HoloMe GO " + versionName() + "\nShowing " + url() + "\nMicrophone: " + (hasMic() ? "allowed" : "not allowed")
+                + "\nReopens by itself after an update: " + (canReopenItself() ? "yes" : "no, allow it below"));
         box.addView(info);
 
         TextView serverLabel = new TextView(this);
@@ -302,6 +307,14 @@ public class MainActivity extends Activity {
         final Button updateButton = new Button(this);
         updateButton.setText(updateReady != null ? "Install update " + updateReady.versionName : "Check for updates");
         box.addView(updateButton);
+
+        // Android's own switch for "Display over other apps"; once it's on, updates reopen the app.
+        Button reopenButton = null;
+        if (!canReopenItself()) {
+            reopenButton = new Button(this);
+            reopenButton.setText("Allow reopening after updates");
+            box.addView(reopenButton);
+        }
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
@@ -326,6 +339,15 @@ public class MainActivity extends Activity {
                 .setNeutralButton("Exit", (d, w) -> finishAndRemoveTask())
                 .setNegativeButton("Cancel", null)
                 .show();
+        if (reopenButton != null) reopenButton.setOnClickListener(v -> {
+            menu.dismiss();
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                Toast.makeText(this, "Switch on HoloMe GO, then go back.", Toast.LENGTH_LONG).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "Open Settings > Apps > HoloMe GO > Display over other apps.", Toast.LENGTH_LONG).show();
+            }
+        });
         updateButton.setOnClickListener(v -> {
             menu.dismiss();
             if (updateReady != null) startInstall(updateReady);
@@ -375,7 +397,9 @@ public class MainActivity extends Activity {
         web.evaluateJavascript("(function(){var s=document.querySelector('[data-screen]');return s?s.dataset.screen:''})()", value -> {
             String screen = value == null ? "" : value.replace("\"", "");
             long quiet = SystemClock.elapsedRealtime() - lastTouchAt;
-            boolean idle = ("start".equals(screen) && quiet > QUIET_ON_START_MS) || (!"staff".equals(screen) && quiet > QUIET_ANYWHERE_MS);
+            // The menu of every demo (where End and a quiet spell lead) rests like a demo's start screen.
+            boolean resting = "start".equals(screen) || "menu".equals(screen);
+            boolean idle = (resting && quiet > QUIET_ON_START_MS) || (!"staff".equals(screen) && quiet > QUIET_ANYWHERE_MS);
             if (idle && resumed && updateReady != null && installSession == -1 && updateQuestion == null) askToInstall(updateReady);
             else main.postDelayed(askWhenIdle, UPDATE_IDLE_POLL_MS);
         });
@@ -393,7 +417,9 @@ public class MainActivity extends Activity {
         updateQuestion = new AlertDialog.Builder(this)
                 .setTitle("Update available")
                 .setMessage("HoloMe GO " + ready.versionName + " is downloaded and checked (you have "
-                        + versionName() + ").\n\nInstall it now? The app closes and reopens in a few seconds.")
+                        + versionName() + ").\n\nInstall it now? " + (canReopenItself()
+                        ? "The app closes and reopens in a few seconds."
+                        : "The app closes; open HoloMe GO again when it has finished. (Staff can let it reopen by itself: hold the top-left corner, Allow reopening after updates.)"))
                 .setCancelable(false)
                 .setPositiveButton("Install now", (d, w) -> {
                     main.removeCallbacks(unanswered);
