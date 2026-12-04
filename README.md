@@ -43,6 +43,9 @@ every demo untouched for a minute, or no touch at all for five minutes), it asks
   `adb shell appops set asia.byond.holomego SYSTEM_ALERT_WINDOW allow`.) The corner menu shows
   whether it's on. Without it the update still installs, but someone has to open the app again.
 - **Later** asks again in two hours. The corner menu's **Install update** installs it any time.
+- **Staff settings** on the kiosk page (five taps on the HOLOME GO pill, PIN) show the app's version
+  with **Check and install**: it checks now and, if there is a new version, installs it straight
+  away, without waiting for a quiet spell. Only the page from the app's own server can ask for it.
 - If nobody answers within two minutes, the question closes and comes back in half an hour.
 
 Versions are `1.<workflow run number>`; the version code is the run number plus one.

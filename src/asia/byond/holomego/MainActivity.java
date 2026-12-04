@@ -26,6 +26,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
@@ -42,6 +43,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import org.json.JSONObject;
 
 /**
  * HoloMe GO as a standard Android app: the /holomego/&lt;demo&gt; kiosk page full screen, with the
@@ -89,6 +91,7 @@ public class MainActivity extends Activity {
     long askAgainAt;           // SystemClock.elapsedRealtime(); 0 = ask as soon as idle
     int installSession = -1;   // -1 none, 0 starting, >0 Android's session id
     AlertDialog updateQuestion;
+    boolean installWhenReady;  // staff asked for it (the page's staff screen): no waiting for a quiet spell
 
     final Runnable openMenuFromCorner = this::showMenu;
     final Runnable retryLoad = () -> { if (web != null) web.loadUrl(url()); };
@@ -144,6 +147,7 @@ public class MainActivity extends Activity {
         web.setBackgroundColor(Color.BLACK);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
+        web.addJavascriptInterface(new StaffBridge(), "HoloMeGOApp");
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setUseWideViewPort(true);
@@ -371,6 +375,50 @@ public class MainActivity extends Activity {
 
     // ---------- self-update (see Updater.java) ----------
 
+    /**
+     * The kiosk page's staff screen (behind its PIN) checks for an update and installs it at once
+     * (user, 4 Dec 2026). Only the page from this app's own server may call it.
+     */
+    final class StaffBridge {
+        @JavascriptInterface
+        public String version() { return versionName(); }
+
+        @JavascriptInterface
+        public void checkAndInstall() {
+            main.post(() -> {
+                if (!fromOurServer()) {
+                    Log.w(TAG, "update: ignored a request from a page that isn't ours");
+                    return;
+                }
+                if (installSession != -1) { tellPage("installing", "The update is already installing…"); return; }
+                if (updateQuestion != null) { updateQuestion.dismiss(); updateQuestion = null; }
+                if (updateReady != null) {
+                    tellPage("installing", "Installing HoloMe GO " + updateReady.versionName + "…");
+                    startInstall(updateReady);
+                    return;
+                }
+                installWhenReady = true;
+                tellPage("checking", "Checking for updates…");
+                updater.check(true);
+            });
+        }
+    }
+
+    boolean fromOurServer() {
+        String page = web == null ? null : web.getUrl();
+        if (page == null) return false;
+        Uri at = Uri.parse(page), ours = Uri.parse(server());
+        return at.getScheme() != null && at.getScheme().equals(ours.getScheme())
+                && at.getHost() != null && at.getHost().equalsIgnoreCase(ours.getHost()) && at.getPort() == ours.getPort();
+    }
+
+    /** The staff screen shows how the update is going: a go:app-update event with { state, text }. */
+    void tellPage(String state, String text) {
+        if (web == null || !fromOurServer()) return;
+        String detail = "{\"state\":" + JSONObject.quote(state) + ",\"text\":" + JSONObject.quote(text) + "}";
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('go:app-update',{detail:" + detail + "}))", null);
+    }
+
     void startUpdater() {
         updater = new Updater(this, new Updater.Listener() {
             @Override
@@ -384,13 +432,23 @@ public class MainActivity extends Activity {
                     boolean fresh = updateReady == null || updateReady.versionCode != ready.versionCode;
                     updateReady = ready;
                     if (fresh) askAgainAt = 0;
+                    if (installWhenReady) {
+                        installWhenReady = false;
+                        tellPage("installing", "Installing HoloMe GO " + ready.versionName + "…");
+                        startInstall(ready);
+                        return;
+                    }
                     askWhenIdle();
                 });
             }
 
             @Override
             public void onNothingNew(String message) {
-                main.post(() -> Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show());
+                main.post(() -> {
+                    installWhenReady = false;
+                    tellPage(message.startsWith("Couldn't") ? "failed" : "latest", message);
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                });
             }
         });
         main.postDelayed(checkForUpdate, UPDATE_FIRST_CHECK_MS);
@@ -459,6 +517,7 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 main.post(() -> {
                     installSession = -1;
+                    tellPage("failed", "Couldn't start the update: " + e.getMessage());
                     Log.w(TAG, "update: couldn't start the install", e);
                     Toast.makeText(this, "Couldn't start the update: " + e.getMessage(), Toast.LENGTH_LONG).show();
                 });
@@ -505,6 +564,7 @@ public class MainActivity extends Activity {
             if (status == PackageInstaller.STATUS_FAILURE_ABORTED) askAgainAt = SystemClock.elapsedRealtime() + UPDATE_LATER_MS;
             Log.w(TAG, "update: not installed (status " + status + (message == null ? "" : ": " + message) + ")");
             Toast.makeText(this, "Update not installed" + (message == null ? "" : ": " + message), Toast.LENGTH_LONG).show();
+            tellPage("failed", "Update not installed" + (message == null ? "" : ": " + message));
         }
         installSession = -1;
         askWhenIdle();
