@@ -57,9 +57,10 @@ import android.widget.Toast;
 public class MainActivity extends Activity {
     static final String TAG = "HoloMeGO";
     static final String DEFAULT_SERVER = "https://omar.byond.asia";
-    static final String[] DEMOS = { "hotel", "events", "mall", "dining", "museum", "park", "transport", "byond" };
+    // "" is the menu of every experience (/holomego), where the app starts (user, 4 Dec 2026).
+    static final String[] DEMOS = { "", "hotel", "events", "mall", "dining", "museum", "park", "transport", "byond" };
     static final String[] DEMO_NAMES = {
-        "Hotel · Amy", "Events · Aina", "Retail & Mall · Helen", "Restaurant · Rashid",
+        "Choose an experience (menu)", "Hotel · Amy", "Events · Aina", "Retail & Mall · Helen", "Restaurant · Rashid",
         "Museum · Mariam", "Theme Park · Mia", "Transport · Alya", "BYOND · Fred",
     };
     static final int REQ_MIC = 1;
@@ -101,8 +102,11 @@ public class MainActivity extends Activity {
     };
 
     String server() { return prefs.getString("server", DEFAULT_SERVER); }
-    String demo() { return prefs.getString("demo", "hotel"); }
-    String url() { return server().replaceAll("/+$", "") + "/holomego/" + demo(); }
+    String demo() { return prefs.getString("demo", ""); }
+    String url() {
+        String base = server().replaceAll("/+$", "") + "/holomego";
+        return demo().isEmpty() ? base : base + "/" + demo();
+    }
 
     boolean hasMic() { return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED; }
     /** After an update Android stops the app; from Android 10 it may only reopen itself with "Display over other apps". */
@@ -112,6 +116,13 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("holomego", MODE_PRIVATE);
+        // Once: the hotel was the default before the menu was, and "Save and reload" stored it even
+        // when only the server changed, so a saved hotel starts on the menu from now on.
+        if (!prefs.getBoolean("startsOnMenu", false)) {
+            SharedPreferences.Editor once = prefs.edit().putBoolean("startsOnMenu", true);
+            if ("hotel".equals(prefs.getString("demo", ""))) once.remove("demo");
+            once.apply();
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 28) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();

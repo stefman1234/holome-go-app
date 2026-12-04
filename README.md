@@ -5,9 +5,9 @@ A full-screen kiosk app for standard Android tablets and phones that opens
 own digital-human guide (hotel, events, mall, restaurant, museum, theme park, transport, BYOND).
 
 - Package `asia.byond.holomego`, Android 8 or later, portrait.
-- Opens `https://omar.byond.asia/holomego/hotel` at first. **End**, or 30 seconds with nobody using it,
-  goes to the menu of every demo (`/holomego`), where a tap opens any of them.
-- **Hold the top-left corner for 3 seconds** for the menu: choose one of the eight demos, change the
+- Opens the menu of every demo (`https://omar.byond.asia/holomego`), where a tap opens any of them.
+  **End**, or 30 seconds with nobody using it, goes back to the menu.
+- **Hold the top-left corner for 3 seconds** for the menu: choose the menu (the default) or one of the eight demos, change the
   server address, save and reload, check for (or install) an update, or exit.
 - Back does nothing. A page that fails to load retries every 10 seconds, and a crashed web engine
   restarts.
