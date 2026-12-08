@@ -10,6 +10,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
@@ -21,10 +22,11 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
-import android.util.Log;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
@@ -33,6 +35,7 @@ import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -40,6 +43,8 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -85,6 +90,36 @@ public class MainActivity extends Activity {
     PermissionRequest pendingRequest;
     boolean resumed;
     long lastTouchAt = SystemClock.elapsedRealtime();
+    Diag diag;
+    /** Covers the WebView while the page isn't showing: what is happening, instead of a black screen. */
+    TextView status;
+    boolean pageShown;
+    boolean loadFailed; // this load's page failed; Android's own error page mustn't hide the status
+    boolean clockProblem;
+    int lastProgress = -1;
+    int pageLoads;
+
+    /** Collects what the page is doing, for the diagnostics log (Diag.java). */
+    static final String PAGE_STATE_JS = "(function(){try{var d=document,s=d.getElementById('go-stage'),b=d.body;"
+            + "function box(e){var r=e.getBoundingClientRect();return [r.x|0,r.y|0,r.width|0,r.height|0]}"
+            + "function st(e){var c=getComputedStyle(e);return c.display+'/'+c.visibility+'/'+c.opacity}"
+            + "var vids=[].slice.call(d.querySelectorAll('video')).map(function(v){return {id:v.id,cls:String(v.className).slice(0,60),ready:v.readyState,net:v.networkState,"
+            + "paused:v.paused,size:v.videoWidth+'x'+v.videoHeight,src:(v.currentSrc||'').slice(0,120),stream:!!v.srcObject,err:v.error&&v.error.code,box:box(v),style:st(v)}});"
+            + "var broken=[].slice.call(d.images).filter(function(i){return i.complete&&!i.naturalWidth}).map(function(i){return i.src}).slice(0,10);"
+            + "return JSON.stringify({href:location.href,ready:d.readyState,title:d.title,window:[innerWidth,innerHeight,devicePixelRatio],"
+            + "screen:s&&s.dataset.screen,stageTransform:s&&s.style.transform,stageBox:s&&box(s),stageStyle:s&&st(s),bodyClass:b&&b.className,"
+            + "bodyBg:b&&getComputedStyle(b).backgroundColor,elements:d.getElementsByTagName('*').length,"
+            + "text:b?b.innerText.replace(/\\s+/g,' ').slice(0,400):'',videos:vids,brokenImages:broken,"
+            + "pageErrors:window.__goDiagErrors||[],resources:performance.getEntriesByType('resource').length,"
+            + "memory:performance.memory?Math.round(performance.memory.usedJSHeapSize/1048576)+' MB':null,ua:navigator.userAgent});"
+            + "}catch(e){return JSON.stringify({stateError:String(e)})}})()";
+
+    /** Puts failed images/scripts/styles and unhandled promise rejections into the console (and so the log). */
+    static final String ERROR_CATCHER_JS = "(function(){if(window.__goDiagErrors)return;var list=window.__goDiagErrors=[];"
+            + "function note(m){if(list.length<50)list.push(m);console.warn('[diag] '+m)}"
+            + "window.addEventListener('error',function(e){var t=e.target;if(t&&t!==window&&(t.src||t.href))note('resource failed: <'+t.tagName.toLowerCase()+'> '+(t.currentSrc||t.src||t.href))},true);"
+            + "window.addEventListener('unhandledrejection',function(e){var r=e.reason;note('unhandled rejection: '+(r&&(r.stack||r.message)||r))});"
+            + "document.addEventListener('securitypolicyviolation',function(e){note('CSP blocked '+e.blockedURI+' ('+e.violatedDirective+')')});})()";
 
     Updater updater;
     Updater.Ready updateReady;
@@ -95,6 +130,11 @@ public class MainActivity extends Activity {
 
     final Runnable openMenuFromCorner = this::showMenu;
     final Runnable retryLoad = () -> { if (web != null) web.loadUrl(url()); };
+    final Runnable slowLoad = () -> { if (!pageShown) showStatus("Loading " + url() + " …"); };
+    final Runnable verySlowLoad = () -> {
+        if (!pageShown) showStatus("Still waiting for " + Uri.parse(url()).getHost() + " (" + url() + ").\n\nCheck the Wi-Fi."
+                + "\nDevice clock: " + new java.util.Date());
+    };
     final Runnable askWhenIdle = this::askWhenIdle;
     final Runnable checkForUpdate = new Runnable() {
         @Override
@@ -119,6 +159,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("holomego", MODE_PRIVATE);
+        startDiag();
+        Diag.log("onCreate" + (savedInstanceState != null ? " (restored)" : "") + ", intent " + getIntent());
         // Once: the hotel was the default before the menu was, and "Save and reload" stored it even
         // when only the server changed, so a saved hotel starts on the menu from now on.
         if (!prefs.getBoolean("startsOnMenu", false)) {
@@ -136,6 +178,10 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(Color.BLACK);
         setContentView(root);
         createWebView();
+        createStatus();
+        Diag.log("loading " + url() + "; microphone " + (hasMic() ? "allowed" : "not allowed yet"));
+        root.post(() -> Diag.log("hardware accelerated: window " + root.isHardwareAccelerated() + ", WebView " + web.isHardwareAccelerated()
+                + "; layer type " + web.getLayerType()));
         if (!hasMic()) requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, REQ_MIC);
         web.loadUrl(url());
         startUpdater();
@@ -143,6 +189,8 @@ public class MainActivity extends Activity {
     }
 
     void createWebView() {
+        // Lets a computer on USB/adb inspect the page (chrome://inspect) when something goes wrong on site.
+        WebView.setWebContentsDebuggingEnabled(true);
         web = new WebView(this);
         web.setBackgroundColor(Color.BLACK);
         WebSettings s = web.getSettings();
@@ -165,17 +213,60 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String scheme = request.getUrl().getScheme();
-                return !("http".equals(scheme) || "https".equals(scheme)); // stay in the kiosk
+                boolean leave = !("http".equals(scheme) || "https".equals(scheme)); // stay in the kiosk
+                Diag.log((leave ? "blocked a link to " : "navigating to ") + request.getUrl() + (request.isForMainFrame() ? "" : " (subframe)"));
+                return leave;
             }
 
             @Override
             public void onPageStarted(WebView view, String u, Bitmap favicon) {
                 main.removeCallbacks(retryLoad);
+                pageShown = false;
+                loadFailed = false;
+                main.removeCallbacks(slowLoad);
+                main.removeCallbacks(verySlowLoad);
+                main.postDelayed(slowLoad, 5000);
+                main.postDelayed(verySlowLoad, 25000);
+                pageLoads++;
+                Diag.log("page started (" + pageLoads + "): " + u);
+                view.evaluateJavascript(ERROR_CATCHER_JS, null);
+            }
+
+            @Override
+            public void onPageCommitVisible(WebView view, String u) {
+                Diag.log("page visible: " + u + (loadFailed ? " (an error page; the status stays)" : ""));
+                if (loadFailed) return;
+                pageShown = true;
+                hideStatus();
+                view.evaluateJavascript(ERROR_CATCHER_JS, null);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String u) {
+                Diag.log("page finished: " + u + " (title \"" + view.getTitle() + "\")");
+                main.postDelayed(() -> { if (diag != null) diag.logPageState("3 s after the page finished"); }, 3000);
+                main.postDelayed(() -> { if (diag != null) diag.logPageState("15 s after the page finished"); }, 15000);
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                Diag.log("load error " + error.getErrorCode() + " \"" + error.getDescription() + "\" for "
+                        + (request.isForMainFrame() ? "THE PAGE " : "") + request.getUrl());
                 if (request.isForMainFrame()) {
+                    pageShown = false;
+                    loadFailed = true;
+                    showStatus("Couldn't open " + request.getUrl() + "\n\n" + error.getDescription() + " (" + error.getErrorCode() + ")"
+                            + "\n\nTrying again in " + RETRY_MS / 1000 + " seconds.");
+                    main.removeCallbacks(retryLoad);
+                    main.postDelayed(retryLoad, RETRY_MS);
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                Diag.log("HTTP " + response.getStatusCode() + " " + response.getReasonPhrase() + " for "
+                        + (request.isForMainFrame() ? "THE PAGE " : "") + request.getUrl());
+                if (request.isForMainFrame() && response.getStatusCode() >= 500) {
                     main.removeCallbacks(retryLoad);
                     main.postDelayed(retryLoad, RETRY_MS);
                 }
@@ -183,13 +274,33 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                // Refused, as before, but said on screen and in the log (a wrong clock on the device is the usual cause).
+                int why = error.getPrimaryError();
+                boolean dates = why == SslError.SSL_EXPIRED || why == SslError.SSL_NOTYETVALID || why == SslError.SSL_DATE_INVALID;
+                Diag.log("TLS error " + why + (dates ? " (certificate dates: THE DEVICE CLOCK IS PROBABLY WRONG)" : "") + " for "
+                        + error.getUrl() + ": certificate " + error.getCertificate() + "; device clock " + new java.util.Date());
                 handler.cancel();
+                if (!pageShown) {
+                    loadFailed = true;
+                    clockProblem = dates;
+                    showStatus((dates
+                            ? "The date and time on this device are wrong, so secure websites refuse to open.\n\nDevice clock: " + new java.util.Date()
+                                + "\n\nTap here to set the date and time (or switch on automatic date and time), then the page opens by itself."
+                            : "Couldn't open a secure connection to " + Uri.parse(error.getUrl()).getHost() + " (certificate problem " + why + ").")
+                            + "\n\nTrying again in " + RETRY_MS / 1000 + " seconds.");
+                    main.removeCallbacks(retryLoad);
+                    main.postDelayed(retryLoad, RETRY_MS);
+                }
             }
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                Diag.log("the web engine's renderer " + (detail.didCrash() ? "crashed" : "was killed (low memory?)")
+                        + ", priority " + detail.rendererPriorityAtExit() + "; starting a new WebView");
                 root.removeView(web);
                 web.destroy();
+                pageShown = false;
+                showStatus("The web engine stopped; starting it again…");
                 createWebView();
                 web.loadUrl(url());
                 return true;
@@ -203,11 +314,72 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public boolean onConsoleMessage(ConsoleMessage m) {
+                if (diag != null) diag.add("console", m.messageLevel() + " " + m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");
+                return true;
+            }
+
+            @Override
+            public void onProgressChanged(WebView view, int progress) {
+                if (progress == lastProgress) return;
+                if (progress == 100 || progress / 25 != lastProgress / 25) Diag.log("page progress " + progress + "%");
+                lastProgress = progress;
+            }
+
+            /** A video with no picture yet showed Android's grey "play" placeholder; nothing at all is shown now. */
+            @Override
+            public Bitmap getDefaultVideoPoster() {
+                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            }
+
+            @Override
             public void onPermissionRequestCanceled(PermissionRequest request) {
                 if (pendingRequest == request) pendingRequest = null;
             }
         });
-        root.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        // Underneath the status text.
+        root.addView(web, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    // ---------- status text over the page while it isn't showing ----------
+
+    void createStatus() {
+        int pad = (int) (32 * getResources().getDisplayMetrics().density);
+        status = new TextView(this);
+        status.setBackgroundColor(Color.BLACK);
+        status.setTextColor(Color.rgb(230, 225, 215));
+        status.setTextSize(18);
+        status.setLineSpacing(0, 1.2f);
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(pad, pad, pad, pad);
+        status.setVisibility(View.GONE);
+        status.setOnClickListener(v -> {
+            if (!clockProblem) return;
+            try {
+                startActivity(new Intent(Settings.ACTION_DATE_SETTINGS));
+            } catch (Exception e) {
+                Toast.makeText(this, "Open Settings > System > Date & time.", Toast.LENGTH_LONG).show();
+            }
+        });
+        root.addView(status, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    void showStatus(String text) {
+        if (status == null) return;
+        String footer = "\n\n\nHoloMe GO " + versionName() + " · diagnostics ID " + (diag == null ? "?" : diag.deviceId());
+        status.setText(text + footer);
+        status.setVisibility(View.VISIBLE);
+        Diag.log("status shown: " + text.replace('\n', ' '));
+    }
+
+    void hideStatus() {
+        main.removeCallbacks(slowLoad);
+        main.removeCallbacks(verySlowLoad);
+        clockProblem = false;
+        if (status != null && status.getVisibility() == View.VISIBLE) {
+            status.setVisibility(View.GONE);
+            Diag.log("status hidden: the page is showing");
+        }
     }
 
     // The page asks for the microphone; only the microphone is granted, and only from our own server.
@@ -217,6 +389,8 @@ public class MainActivity extends Activity {
         for (String resource : request.getResources()) {
             if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) wantsMic = true;
         }
+        Diag.log("page asks for " + java.util.Arrays.toString(request.getResources()) + " from " + request.getOrigin()
+                + (ours ? "" : " (not our server)") + "; microphone permission " + (hasMic() ? "granted" : "not granted"));
         if (!ours || !wantsMic) {
             request.deny();
             return;
@@ -231,6 +405,7 @@ public class MainActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        Diag.log("microphone permission: " + (hasMic() ? "allowed" : "refused"));
         if (requestCode != REQ_MIC || pendingRequest == null) return;
         if (hasMic()) pendingRequest.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE });
         else pendingRequest.deny();
@@ -240,6 +415,7 @@ public class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        Diag.log("window focus " + hasFocus);
         if (hasFocus) hideSystemBars();
     }
 
@@ -257,6 +433,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        Diag.log("onResume");
         if (web != null) web.onResume();
         if (updateReady != null) askWhenIdle();
     }
@@ -264,9 +441,70 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        Diag.log("onPause");
         if (web != null) web.onPause();
         super.onPause();
     }
+
+    @Override
+    protected void onStop() {
+        Diag.log("onStop");
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        Diag.log("onDestroy (finishing " + isFinishing() + ")");
+        super.onDestroy();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        Diag.log("onTrimMemory " + level);
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        Diag.log("onLowMemory");
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        Diag.log("configuration changed: " + config);
+    }
+
+    // ---------- diagnostics (Diag.java) ----------
+
+    void startDiag() {
+        diag = Diag.start(this, new Diag.Host() {
+            @Override
+            public String server() { return MainActivity.this.server().replaceAll("/+$", ""); }
+
+            @Override
+            public Activity activity() { return isFinishing() || isDestroyed() ? null : MainActivity.this; }
+
+            @Override
+            public void pageState(Diag.ValueCallback cb) {
+                main.post(() -> {
+                    if (web == null) { cb.onValue(null); return; }
+                    web.evaluateJavascript(PAGE_STATE_JS, value -> cb.onValue(value + " | view " + web.getWidth() + "x" + web.getHeight()
+                            + " shown " + web.isShown() + " progress " + web.getProgress() + " url " + web.getUrl()));
+                });
+            }
+        });
+        main.postDelayed(pageStateEveryMinute, 60_000);
+    }
+
+    final Runnable pageStateEveryMinute = new Runnable() {
+        @Override
+        public void run() {
+            if (diag != null && resumed) diag.logPageState("every minute");
+            main.postDelayed(this, 60_000);
+        }
+    };
 
     @Override
     public void onBackPressed() {
@@ -304,9 +542,28 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(pad, pad, pad, pad);
 
+        // The experiences are in the scrolling part too: as the dialog's own list they pushed its buttons
+        // (Save and reload, Exit, Cancel) off a 1080 x 1920 screen.
+        int current = 0;
+        for (int i = 0; i < DEMOS.length; i++) if (DEMOS[i].equals(demo())) current = i;
+        final int[] chosen = { current };
+        RadioGroup demos = new RadioGroup(this);
+        for (int i = 0; i < DEMOS.length; i++) {
+            RadioButton r = new RadioButton(this);
+            r.setId(View.generateViewId());
+            r.setText(DEMO_NAMES[i]);
+            final int which = i;
+            r.setOnCheckedChangeListener((b, on) -> { if (on) chosen[0] = which; });
+            demos.addView(r);
+            if (i == current) r.setChecked(true);
+        }
+        box.addView(demos);
+
         TextView info = new TextView(this);
+        info.setPadding(0, pad, 0, 0);
         info.setText("HoloMe GO " + versionName() + "\nShowing " + url() + "\nMicrophone: " + (hasMic() ? "allowed" : "not allowed")
-                + "\nReopens by itself after an update: " + (canReopenItself() ? "yes" : "no, allow it below"));
+                + "\nReopens by itself after an update: " + (canReopenItself() ? "yes" : "no, allow it below")
+                + "\nDiagnostics ID: " + (diag == null ? "?" : diag.deviceId()) + " (omar.byond.asia/holomegoapk/diag)");
         box.addView(info);
 
         TextView serverLabel = new TextView(this);
@@ -323,6 +580,10 @@ public class MainActivity extends Activity {
         updateButton.setText(updateReady != null ? "Install update " + updateReady.versionName : "Check for updates");
         box.addView(updateButton);
 
+        final Button shotButton = new Button(this);
+        shotButton.setText("Send a screenshot and the log now");
+        box.addView(shotButton);
+
         // Android's own switch for "Display over other apps"; once it's on, updates reopen the app.
         Button reopenButton = null;
         if (!canReopenItself()) {
@@ -334,13 +595,8 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
 
-        int current = 0;
-        for (int i = 0; i < DEMOS.length; i++) if (DEMOS[i].equals(demo())) current = i;
-        final int[] chosen = { current };
-
         final AlertDialog menu = new AlertDialog.Builder(this)
                 .setTitle("HoloMe GO")
-                .setSingleChoiceItems(DEMO_NAMES, current, (d, which) -> chosen[0] = which)
                 .setView(scroll)
                 .setPositiveButton("Save and reload", (d, w) -> {
                     String server = serverField.getText().toString().trim();
@@ -362,6 +618,12 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 Toast.makeText(this, "Open Settings > Apps > HoloMe GO > Display over other apps.", Toast.LENGTH_LONG).show();
             }
+        });
+        shotButton.setOnClickListener(v -> {
+            menu.dismiss();
+            // After the menu has gone, so the picture shows the page.
+            main.postDelayed(() -> { if (diag != null) { diag.screenshot("staff, corner menu"); diag.net.post(diag.uploadTask); } }, 800);
+            Toast.makeText(this, "Sending… (ID " + (diag == null ? "?" : diag.deviceId()) + ")", Toast.LENGTH_LONG).show();
         });
         updateButton.setOnClickListener(v -> {
             menu.dismiss();
@@ -387,7 +649,7 @@ public class MainActivity extends Activity {
         public void checkAndInstall() {
             main.post(() -> {
                 if (!fromOurServer()) {
-                    Log.w(TAG, "update: ignored a request from a page that isn't ours");
+                    Diag.log("update: ignored a request from a page that isn't ours");
                     return;
                 }
                 if (installSession != -1) { tellPage("installing", "The update is already installing…"); return; }
@@ -423,7 +685,7 @@ public class MainActivity extends Activity {
         updater = new Updater(this, new Updater.Listener() {
             @Override
             public void log(String line) {
-                Log.i(TAG, line);
+                Diag.log(line);
             }
 
             @Override
@@ -480,7 +742,7 @@ public class MainActivity extends Activity {
             updateQuestion.dismiss();
             updateQuestion = null;
             askAgainAt = SystemClock.elapsedRealtime() + UPDATE_UNANSWERED_AGAIN_MS;
-            Log.i(TAG, "update: nobody answered, asking again later");
+            Diag.log("update: nobody answered, asking again later");
             askWhenIdle();
         };
         updateQuestion = new AlertDialog.Builder(this)
@@ -499,7 +761,7 @@ public class MainActivity extends Activity {
                     main.removeCallbacks(unanswered);
                     updateQuestion = null;
                     askAgainAt = SystemClock.elapsedRealtime() + UPDATE_LATER_MS;
-                    Log.i(TAG, "update: Later; the corner menu can still install it");
+                    Diag.log("update: Later; the corner menu can still install it");
                     askWhenIdle();
                 })
                 .show();
@@ -509,7 +771,7 @@ public class MainActivity extends Activity {
     void startInstall(final Updater.Ready ready) {
         if (installSession != -1) return;
         installSession = 0; // starting
-        Log.i(TAG, "update: installing " + ready.versionName + " (" + ready.versionCode + ")"
+        Diag.log("update: installing " + ready.versionName + " (" + ready.versionCode + ")"
                 + (getPackageManager().canRequestPackageInstalls() ? "" : "; Android will first ask to allow installs from this app"));
         new Thread(() -> {
             try {
@@ -518,7 +780,7 @@ public class MainActivity extends Activity {
                 main.post(() -> {
                     installSession = -1;
                     tellPage("failed", "Couldn't start the update: " + e.getMessage());
-                    Log.w(TAG, "update: couldn't start the install", e);
+                    Diag.warn("update: couldn't start the install", e);
                     Toast.makeText(this, "Couldn't start the update: " + e.getMessage(), Toast.LENGTH_LONG).show();
                 });
             }
@@ -543,26 +805,26 @@ public class MainActivity extends Activity {
             Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
             if (confirm == null || installSession <= 0 || session != installSession
                     || !(isSystemActivity(confirm) || "android.content.pm.action.CONFIRM_INSTALL".equals(confirm.getAction()))) {
-                Log.w(TAG, "update: ignored an install prompt that wasn't ours");
+                Diag.log("update: ignored an install prompt that wasn't ours");
                 return;
             }
             confirm.setFlags(confirm.getFlags() & ~(Intent.FLAG_GRANT_READ_URI_PERMISSION
                     | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                     | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION));
-            Log.i(TAG, "update: Android is asking to confirm");
+            Diag.log("update: Android is asking to confirm");
             try {
                 startActivity(confirm);
             } catch (Exception e) {
                 installSession = -1;
-                Log.w(TAG, "update: couldn't show Android's update prompt", e);
+                Diag.warn("update: couldn't show Android's update prompt", e);
             }
             return;
         }
         if (status == PackageInstaller.STATUS_SUCCESS) {
-            Log.i(TAG, "update: installed");
+            Diag.log("update: installed");
         } else {
             if (status == PackageInstaller.STATUS_FAILURE_ABORTED) askAgainAt = SystemClock.elapsedRealtime() + UPDATE_LATER_MS;
-            Log.w(TAG, "update: not installed (status " + status + (message == null ? "" : ": " + message) + ")");
+            Diag.log("update: not installed (status " + status + (message == null ? "" : ": " + message) + ")");
             Toast.makeText(this, "Update not installed" + (message == null ? "" : ": " + message), Toast.LENGTH_LONG).show();
             tellPage("failed", "Update not installed" + (message == null ? "" : ": " + message));
         }

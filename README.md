@@ -50,6 +50,17 @@ every demo untouched for a minute, or no touch at all for five minutes), it asks
 
 Versions are `1.<workflow run number>`; the version code is the run number plus one.
 
+## Diagnostics
+
+The app sends its log (its own steps, every page load and error, the page's console, Android's log for
+the app, crashes) to `/holomegoapk/diag` on its server every few seconds, and a screenshot of its window
+20 seconds after it starts and whenever asked. omar.byond.asia/holomegoapk/diag shows them, behind a
+password. Each device has a short diagnostics ID, shown in the corner menu and on the status text.
+
+When the page can't load, the app says why on screen instead of staying black. A wrong device clock
+(secure sites then refuse to open) is said as such; tapping the text opens Android's date and time
+settings.
+
 ## Building
 
 ```bash
