@@ -3,7 +3,6 @@ package asia.byond.holomego;
 import android.Manifest;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -22,8 +21,6 @@ import android.media.MicrophoneInfo;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
-import android.os.IBinder;
-import android.os.Parcel;
 import android.os.SystemClock;
 import android.util.Log;
 import java.io.BufferedReader;
@@ -43,16 +40,15 @@ import java.util.regex.Pattern;
  *
  * Runs once, in the background, a few seconds after each start; every line goes to the diagnostics log
  * as [mic]. It reads what Android and the system expose (audio inputs, USB devices, sound cards, audio
- * properties, the maker's installed apps and their services), tries ordinary recordings from each audio
- * source and each input device (levels only), and, if the maker's speech service (AiuiMixedService) is
- * running, asks it for its audio for a few seconds (MicTapService) and logs the levels. It never starts
- * the maker's service, and no audio is kept or sent anywhere.
+ * properties, the maker's installed apps and their services) and tries ordinary recordings from each
+ * audio source and each input device (levels only). Then RobotMic connects to the maker's speech service
+ * (AiuiMixedService), if a copy is running, and keeps a log of the audio it sends. It never starts the
+ * maker's service, and no audio is kept.
  */
 final class MicProbe {
     static final String VENDOR_SERVICE = "com.csjbot.asragent.aiui_soft.AiuiMixedService";
     static final String CONNECTER = "com.csjbot.asragent.IAlsaServerConnecter";
     static final int TRANSACTION_BIND = 1;
-    static final long TAP_SECONDS = 3;
     static final int RECORD_MS = 700;
     static final Pattern VENDOR_PACKAGE = Pattern.compile(
             "(?i).*(csj|aiui|iflytek|shimeta|robot|speech|asr|voice|vtn|slamtec|robohub|mic|audio|cae).*");
@@ -402,103 +398,15 @@ final class MicProbe {
 
     // ---------- the maker's speech service ----------
 
-    static void vendorTap(final Context app) throws Exception {
+    /** Hands the running copies of the maker's speech service to RobotMic, which stays connected. */
+    static void vendorTap(final Context app) {
         List<ComponentName> targets;
         synchronized (vendorServices) { targets = new ArrayList<>(vendorServices); }
         if (targets.isEmpty()) {
-            out("maker's speech service: not installed, so there's no tap to try");
+            out("maker's speech service: not installed, so the robot microphone route isn't available");
             return;
         }
-        // Several apps may carry a copy (our own Amy host app has a disabled one); use the first that is running.
-        for (ComponentName target : targets) {
-            if (tapOne(app, target)) return;
-        }
-        out("none of the copies of the maker's speech service is running, so the audio tap wasn't tried");
-    }
-
-    /** False when this copy of the service isn't running (or can't be reached); true once it answered. */
-    static boolean tapOne(final Context app, ComponentName target) throws Exception {
-        final Object lock = new Object();
-        final IBinder[] got = new IBinder[1];
-        ServiceConnection conn = new ServiceConnection() {
-            @Override
-            public void onServiceConnected(ComponentName name, IBinder service) {
-                synchronized (lock) { got[0] = service; lock.notifyAll(); }
-            }
-
-            @Override
-            public void onServiceDisconnected(ComponentName name) {
-                out("maker's speech service disconnected (" + name.flattenToShortString() + ")");
-            }
-        };
-        // Flags 0: connect only if it is already running; this check must not start the maker's service.
-        boolean ok = app.bindService(new Intent().setComponent(target), conn, 0);
-        out("maker's speech service " + target.flattenToShortString() + ": bind " + (ok ? "accepted" : "REFUSED"));
-        if (!ok) { unbind(app, conn); return false; }
-        IBinder binder;
-        synchronized (lock) {
-            long until = SystemClock.elapsedRealtime() + 5000;
-            while (got[0] == null && SystemClock.elapsedRealtime() < until) lock.wait(500);
-            binder = got[0];
-        }
-        if (binder == null) {
-            out("that copy didn't answer in 5 s: installed but not running (not started on purpose)");
-            unbind(app, conn);
-            return false;
-        }
-        String descriptor;
-        try {
-            descriptor = binder.getInterfaceDescriptor();
-        } catch (Exception e) {
-            descriptor = "? (" + e + ")";
-        }
-        out("maker's speech service is running; its interface is " + descriptor);
-        if (!CONNECTER.equals(descriptor)) {
-            out("that isn't " + CONNECTER + ", so the audio tap isn't tried");
-            unbind(app, conn);
-            return true;
-        }
-
-        final Tap tap = new Tap();
-        MicTapService.listener = tap;
-        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
-        try {
-            data.writeInterfaceToken(CONNECTER);
-            data.writeString(app.getPackageName());
-            data.writeString(MicTapService.class.getName());
-            binder.transact(TRANSACTION_BIND, data, reply, 0);
-            reply.readException();
-            out("asked it to send its audio to HoloMe GO (bindAslaServer); listening for " + TAP_SECONDS + " s");
-        } catch (Exception e) {
-            MicTapService.listener = null;
-            out("bindAslaServer failed: " + e);
-            unbind(app, conn);
-            return true;
-        } finally {
-            data.recycle();
-            reply.recycle();
-        }
-        // Wait for its first audio (up to 5 s), then log TAP_SECONDS of levels.
-        long waitUntil = SystemClock.elapsedRealtime() + 5000;
-        while (tap.first == 0 && SystemClock.elapsedRealtime() < waitUntil) Thread.sleep(100);
-        if (tap.first == 0) {
-            MicTapService.listener = null;
-            out("no audio arrived in 5 s" + (MicTapService.boundAt == 0
-                    ? " and it never bound to HoloMe GO's receiver" : " although it bound to HoloMe GO's receiver"));
-            unbind(app, conn);
-            return true;
-        }
-        for (int s = 1; s <= TAP_SECONDS; s++) {
-            Thread.sleep(1000);
-            out("  maker's audio, second " + s + ": " + tap.takeSecond());
-        }
-        MicTapService.listener = null;
-        out(String.format(Locale.US, "AUDIO FROM THE ROBOT'S MICROPHONE ARRIVED: %d bytes in %d blocks over %.1f s (%.0f bytes/s; 32000 = mono 16-bit 16 kHz), blocks of %s bytes",
-                tap.totalBytes, tap.totalChunks, (SystemClock.elapsedRealtime() - tap.first) / 1000.0,
-                tap.totalBytes * 1000.0 / Math.max(1, SystemClock.elapsedRealtime() - tap.first), tap.sizes));
-        out("HoloMe GO now ignores that audio (it is only counted) until the app restarts");
-        unbind(app, conn);
-        return true;
+        RobotMic.start(app, worker(), targets);
     }
 
     static void unbind(Context app, ServiceConnection conn) {
@@ -506,41 +414,6 @@ final class MicProbe {
             app.unbindService(conn);
         } catch (Exception ignored) {
             // Not bound after all.
-        }
-    }
-
-    /** Levels of the audio the maker's service sends, a second at a time (as 16-bit little-endian samples). */
-    static final class Tap implements MicTapService.Listener {
-        volatile long first;
-        long totalBytes, totalChunks, secBytes, secChunks, secSamples;
-        double secSum;
-        int secPeak;
-        final java.util.TreeSet<Integer> sizes = new java.util.TreeSet<>();
-
-        @Override
-        public synchronized void onAudio(byte[] b) {
-            if (b == null) return;
-            if (first == 0) first = SystemClock.elapsedRealtime();
-            totalBytes += b.length;
-            totalChunks++;
-            secBytes += b.length;
-            secChunks++;
-            if (sizes.size() < 8) sizes.add(b.length);
-            for (int i = 0; i + 1 < b.length; i += 2) {
-                int v = (short) ((b[i] & 0xff) | (b[i + 1] << 8));
-                secSum += (double) v * v;
-                secPeak = Math.max(secPeak, Math.abs(v));
-                secSamples++;
-            }
-        }
-
-        synchronized String takeSecond() {
-            String s = secBytes + " bytes in " + secChunks + " blocks, "
-                    + (secSamples == 0 ? "no samples" : level(Math.sqrt(secSum / secSamples), secPeak));
-            secBytes = secChunks = secSamples = 0;
-            secSum = 0;
-            secPeak = 0;
-            return s;
         }
     }
 }

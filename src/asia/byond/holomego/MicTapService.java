@@ -19,14 +19,14 @@ import android.os.SystemClock;
  * (descriptor "com.csjbot.asragent.IAlsaRawDataSender", one method, transaction 1, a byte array), so the
  * SDK itself isn't bundled. The maker's service still feeds its own recogniser too; this only listens.
  *
- * For now (app 1.6) it is a test: MicProbe arms it for a few seconds and the levels go to the log.
- * Nothing is recorded or uploaded; audio arriving outside that window is only counted.
+ * RobotMic receives what arrives here: it logs the levels and, while the page listens, passes the audio
+ * to the page as its microphone. Nothing is recorded or uploaded.
  */
 public final class MicTapService extends Service {
     static final String SENDER = "com.csjbot.asragent.IAlsaRawDataSender";
     static final int TRANSACTION_SEND = 1;
 
-    interface Listener { void onAudio(byte[] data); }
+    interface Listener { void onAudio(int uid, byte[] data); }
 
     static volatile Listener listener;
     static volatile long boundAt;
@@ -45,7 +45,7 @@ public final class MicTapService extends Service {
                 byte[] audio = data.createByteArray();
                 Listener l = listener;
                 if (l != null) {
-                    l.onAudio(audio);
+                    l.onAudio(Binder.getCallingUid(), audio);
                 } else if (audio != null) {
                     chunksOutsideWindow++;
                     bytesOutsideWindow += audio.length;

@@ -65,8 +65,17 @@ A microphone check (`MicProbe.java`) runs a few seconds after each start and log
 audio inputs, USB devices, sound cards, audio properties, the robot maker's apps and services, and a
 short test recording from each audio source and input device (levels only). On the Amy robots the
 microphone array is read by the maker's speech service (`AiuiMixedService`), not by Android; if that
-service is running, the check asks it for 3 seconds of its audio (`MicTapService.java`) and logs the
-levels. It never starts the maker's service, and no audio is kept or uploaded.
+service is running, `RobotMic.java` stays connected to it (`MicTapService.java` receives the audio) and
+logs what arrives: every 10 seconds while audio comes in, once a minute while nothing does. It never
+starts the maker's service, and no audio is kept or uploaded.
+
+## The robot's microphone for tap-to-talk
+
+On the robot Android refuses every recording, so the WebView's microphone fails. The app offers the
+maker's audio to the page as `window.HoloMeGORobotMic` (`available()`, `start()`, `stop()`,
+`status()`), and passes it ten times a second while the page listens. omar's
+`public/holomego/robot-mic.js` uses it only when the page's real microphone fails, so tablets and
+phones keep their own microphone.
 
 ## Building
 

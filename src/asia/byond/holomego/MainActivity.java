@@ -22,6 +22,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
+import android.util.Base64;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -48,6 +49,7 @@ import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.ByteArrayOutputStream;
 import org.json.JSONObject;
 
 /**
@@ -196,6 +198,7 @@ public class MainActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         web.addJavascriptInterface(new StaffBridge(), "HoloMeGOApp");
+        web.addJavascriptInterface(new RobotMicBridge(), "HoloMeGORobotMic");
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setUseWideViewPort(true);
@@ -229,6 +232,7 @@ public class MainActivity extends Activity {
                 main.postDelayed(verySlowLoad, 25000);
                 pageLoads++;
                 Diag.log("page started (" + pageLoads + "): " + u);
+                if (RobotMic.instance != null) RobotMic.instance.stopListening("the page changed");
                 view.evaluateJavascript(ERROR_CATCHER_JS, null);
             }
 
@@ -664,6 +668,82 @@ public class MainActivity extends Activity {
                 installWhenReady = true;
                 tellPage("checking", "Checking for updates…");
                 updater.check(true);
+            });
+        }
+    }
+
+    // ---------- the robot's microphone for the page's tap-to-talk (RobotMic.java) ----------
+
+    final ByteArrayOutputStream robotMicBuffer = new ByteArrayOutputStream();
+    boolean robotMicFlushing;
+
+    /** While the page listens, its audio goes to it ten times a second (base64 16-bit 16 kHz mono). */
+    final Runnable robotMicFlush = new Runnable() {
+        @Override
+        public void run() {
+            byte[] pcm;
+            synchronized (robotMicBuffer) {
+                pcm = robotMicBuffer.toByteArray();
+                robotMicBuffer.reset();
+            }
+            RobotMic mic = RobotMic.instance;
+            if (mic == null || mic.sink == null || web == null) {
+                robotMicFlushing = false;
+                return;
+            }
+            if (pcm.length > 0) {
+                web.evaluateJavascript("window.__holomegoRobotMic&&window.__holomegoRobotMic('"
+                        + Base64.encodeToString(pcm, Base64.NO_WRAP) + "')", null);
+            }
+            main.postDelayed(this, 100);
+        }
+    };
+
+    /**
+     * robot-mic.js on the page (omar) uses this when the WebView can't open a microphone, as on the robot:
+     * start() while the guest's turn is being recorded, stop() after. Only our server's page may start it.
+     */
+    final class RobotMicBridge {
+        @JavascriptInterface
+        public boolean available() {
+            RobotMic m = RobotMic.instance;
+            return m != null && m.available;
+        }
+
+        @JavascriptInterface
+        public String status() {
+            RobotMic m = RobotMic.instance;
+            return m == null ? "{\"available\":false}" : m.status();
+        }
+
+        @JavascriptInterface
+        public void start() {
+            main.post(() -> {
+                RobotMic m = RobotMic.instance;
+                if (m == null) return;
+                if (!fromOurServer()) {
+                    Diag.log("robot microphone: ignored a page that isn't ours");
+                    return;
+                }
+                synchronized (robotMicBuffer) { robotMicBuffer.reset(); }
+                m.listen(pcm -> {
+                    synchronized (robotMicBuffer) {
+                        // At most two seconds waiting; the page takes it every 100 ms.
+                        if (robotMicBuffer.size() < 64_000) robotMicBuffer.write(pcm, 0, pcm.length);
+                    }
+                }, "tap to talk");
+                if (!robotMicFlushing) {
+                    robotMicFlushing = true;
+                    main.postDelayed(robotMicFlush, 100);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void stop() {
+            main.post(() -> {
+                RobotMic m = RobotMic.instance;
+                if (m != null) m.stopListening("the page");
             });
         }
     }
