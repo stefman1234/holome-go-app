@@ -406,6 +406,7 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         Diag.log("microphone permission: " + (hasMic() ? "allowed" : "refused"));
+        if (hasMic()) MicProbe.permissionGranted(this);
         if (requestCode != REQ_MIC || pendingRequest == null) return;
         if (hasMic()) pendingRequest.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE });
         else pendingRequest.deny();
@@ -496,6 +497,7 @@ public class MainActivity extends Activity {
             }
         });
         main.postDelayed(pageStateEveryMinute, 60_000);
+        MicProbe.start(this, 8_000);
     }
 
     final Runnable pageStateEveryMinute = new Runnable() {

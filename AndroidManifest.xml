@@ -20,6 +20,9 @@
          has to do after an update replaced it. "Display over other apps", allowed once by staff
          from the corner menu, lifts that, so the kiosk comes back by itself. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Microphone check (MicProbe.java): Android 11+ hides other apps unless asked, and the check
+         looks for the robot maker's speech service, which reads the robot's microphone array. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <application
         android:label="HoloMe GO 1.0"
@@ -45,5 +48,8 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <!-- The robot maker's speech service binds here to hand over its microphone audio
+             (MicTapService.java); for now only the microphone check listens. -->
+        <service android:name="asia.byond.holomego.MicTapService" android:exported="true" />
     </application>
 </manifest>

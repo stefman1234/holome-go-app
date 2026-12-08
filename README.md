@@ -61,6 +61,13 @@ When the page can't load, the app says why on screen instead of staying black. A
 (secure sites then refuse to open) is said as such; tapping the text opens Android's date and time
 settings.
 
+A microphone check (`MicProbe.java`) runs a few seconds after each start and logs as `[mic]`: Android's
+audio inputs, USB devices, sound cards, audio properties, the robot maker's apps and services, and a
+short test recording from each audio source and input device (levels only). On the Amy robots the
+microphone array is read by the maker's speech service (`AiuiMixedService`), not by Android; if that
+service is running, the check asks it for 3 seconds of its audio (`MicTapService.java`) and logs the
+levels. It never starts the maker's service, and no audio is kept or uploaded.
+
 ## Building
 
 ```bash
