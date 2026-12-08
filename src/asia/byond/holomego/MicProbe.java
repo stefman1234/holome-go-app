@@ -361,6 +361,7 @@ final class MicProbe {
             short[] buf = new short[rate * channels / 10];
             long end = SystemClock.elapsedRealtime() + RECORD_MS, samples = 0;
             double sum = 0;
+            double[] perChannel = new double[channels];
             int peak = 0, errors = 0, zeros = 0;
             while (SystemClock.elapsedRealtime() < end) {
                 int n = r.read(buf, 0, buf.length);
@@ -370,12 +371,18 @@ final class MicProbe {
                     sum += (double) v * v;
                     peak = Math.max(peak, Math.abs(v));
                     if (v == 0) zeros++;
+                    perChannel[i % channels] += (double) v * v;
                 }
                 samples += n;
             }
             AudioDeviceInfo routed = Build.VERSION.SDK_INT >= 24 ? r.getRoutedDevice() : null;
             String level = samples == 0 ? "no samples" : level(Math.sqrt(sum / samples), peak)
                     + (zeros == samples ? " -- ALL SILENCE (zeros)" : "");
+            if (channels > 1 && samples > 0) {
+                StringBuilder each = new StringBuilder("; each channel (dBFS):");
+                for (int c = 0; c < channels; c++) each.append(String.format(Locale.US, " %d:%.0f", c, db(Math.sqrt(perChannel[c] / (samples / channels)))));
+                level += each;
+            }
             return "recorded " + samples + " samples (" + (errors > 0 ? errors + " read errors, " : "") + level + ") from "
                     + (routed == null ? "?" : "#" + routed.getId() + " " + typeName(routed.getType()) + " \"" + routed.getProductName() + "\"");
         } catch (Throwable e) {
@@ -398,14 +405,11 @@ final class MicProbe {
 
     // ---------- the maker's speech service ----------
 
-    /** Hands the running copies of the maker's speech service to RobotMic, which stays connected. */
+    /** Starts RobotMic: the maker's speech service (if installed) and the mic array (if Android lists it). */
     static void vendorTap(final Context app) {
         List<ComponentName> targets;
         synchronized (vendorServices) { targets = new ArrayList<>(vendorServices); }
-        if (targets.isEmpty()) {
-            out("maker's speech service: not installed, so the robot microphone route isn't available");
-            return;
-        }
+        if (targets.isEmpty()) out("maker's speech service: not installed");
         RobotMic.start(app, worker(), targets);
     }
 

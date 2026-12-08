@@ -73,9 +73,13 @@ starts the maker's service, and no audio is kept or uploaded.
 
 On the robot Android refuses every recording, so the WebView's microphone fails. The app offers the
 maker's audio to the page as `window.HoloMeGORobotMic` (`available()`, `start()`, `stop()`,
-`status()`), and passes it ten times a second while the page listens. omar's
-`public/holomego/robot-mic.js` uses it only when the page's real microphone fails, so tablets and
-phones keep their own microphone.
+`status()`, and from 1.8 `preferred()`), and passes it ten times a second while the page listens.
+The audio comes from the maker's speech service when it is sending, and otherwise from the app's own
+recording of the mic array (`ArrayRecorder.java`): all 8 channels, the ones carrying sound averaged
+into one, the level evened out. A one-channel recording of the array (what the WebView makes) is
+silent. omar's `public/holomego/robot-mic.js` uses the bridge straight away when `preferred()` says
+this is the robot, and elsewhere only when the page's real microphone fails, so tablets and phones
+keep their own microphone.
 
 ## Building
 

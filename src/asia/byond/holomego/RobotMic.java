@@ -49,6 +49,11 @@ final class RobotMic implements MicTapService.Listener {
     volatile boolean available;
     volatile Sink sink;
     volatile int chosenUid = -1;
+    /** The robot's mic array, recorded by the app itself when the maker's service isn't sending (1.8). */
+    final ArrayRecorder array;
+    /** What the page gets while it listens: "maker" (the maker's speech service), "array" or "none". */
+    volatile String feeding = "none";
+    volatile long lastVendorAudioAt;
     long lastQuietReport;
     long forwardedBytes;
     boolean everHeard;
@@ -61,7 +66,7 @@ final class RobotMic implements MicTapService.Listener {
         Stats(String name) { this.name = name; }
     }
 
-    /** Called by MicProbe once it knows where the maker's service is installed. */
+    /** Called by MicProbe once it knows where the maker's service is installed (targets may be empty). */
     static synchronized void start(Context context, Handler worker, List<ComponentName> targets) {
         if (instance != null) return;
         instance = new RobotMic(context.getApplicationContext(), worker, targets);
@@ -75,6 +80,16 @@ final class RobotMic implements MicTapService.Listener {
         this.worker = worker;
         this.targets = new ArrayList<>(targets);
         lastQuietReport = SystemClock.elapsedRealtime();
+        android.media.AudioDeviceInfo device = ArrayRecorder.find(app);
+        array = device == null ? null : new ArrayRecorder(device);
+        available = array != null;
+        MicProbe.out("robot microphone: " + (array == null ? "no mic array among Android's inputs" : "mic array " + array.describe())
+                + "; maker's speech service installed in " + targets.size() + " app(s)");
+    }
+
+    /** True on the robot: the page should use this rather than the WebView's own microphone. */
+    boolean preferred() {
+        return array != null;
     }
 
     // ---------- connecting ----------
@@ -89,9 +104,9 @@ final class RobotMic implements MicTapService.Listener {
                 MicProbe.out("maker's speech service " + t.flattenToShortString() + ": " + e);
             }
         }
-        available = !connected.isEmpty();
+        available = !connected.isEmpty() || array != null;
         if (connected.size() < targets.size()) worker.postDelayed(this::connectAll, RETRY_MS);
-        if (connected.size() != before || before == 0) {
+        if (!targets.isEmpty() && (connected.size() != before || before == 0)) {
             MicProbe.out("robot microphone: connected to " + connected.size() + " of " + targets.size()
                     + " copies of the maker's speech service" + (connected.size() < targets.size() ? " (the rest are tried again every minute)" : ""));
         }
@@ -164,6 +179,7 @@ final class RobotMic implements MicTapService.Listener {
     @Override
     public void onAudio(int uid, byte[] b) {
         if (b == null || b.length == 0) return;
+        lastVendorAudioAt = SystemClock.elapsedRealtime();
         synchronized (this) {
             Stats s = bySource.get(uid);
             if (s == null) {
@@ -183,7 +199,7 @@ final class RobotMic implements MicTapService.Listener {
             if (chosenUid == -1) chosenUid = uid;
         }
         Sink to = sink;
-        if (to != null && uid == chosenUid) {
+        if (to != null && uid == chosenUid && "maker".equals(feeding)) {
             forwardedBytes += b.length;
             to.onPcm(b);
         }
@@ -203,6 +219,11 @@ final class RobotMic implements MicTapService.Listener {
                 s.peak = 0;
             }
         }
+        String arrayLine = array == null ? null : array.takeReport();
+        if (arrayLine != null) {
+            MicProbe.out("robot microphone, last 10 s (" + (sink != null ? "the page is listening" : "not listening") + "): " + arrayLine);
+            lastQuietReport = now;
+        }
         if (line.length() > 0) {
             if (!everHeard) {
                 everHeard = true;
@@ -210,7 +231,7 @@ final class RobotMic implements MicTapService.Listener {
             }
             MicProbe.out("robot microphone, last 10 s" + (sink != null ? " (the page is listening)" : "") + ":" + line);
             lastQuietReport = now;
-        } else if (now - lastQuietReport >= QUIET_REPORT_MS) {
+        } else if (arrayLine == null && now - lastQuietReport >= QUIET_REPORT_MS) {
             MicProbe.out("robot microphone: no audio from the maker's speech service in the last minute (connected to "
                     + connected.size() + " of " + targets.size() + " copies" + (sink != null ? "; the page is listening" : "") + ")");
             lastQuietReport = now;
@@ -223,18 +244,39 @@ final class RobotMic implements MicTapService.Listener {
     void listen(Sink to, String why) {
         sink = to;
         forwardedBytes = 0;
-        MicProbe.out("robot microphone: the page started listening (" + why + "); connected to " + connected.size()
-                + " copies, audio " + (everHeard ? "has arrived before" : "hasn't arrived yet"));
+        boolean makerSending = SystemClock.elapsedRealtime() - lastVendorAudioAt < 3000;
+        if (makerSending) {
+            feeding = "maker";
+        } else if (array != null && array.start(this::fromArray)) {
+            feeding = "array";
+        } else {
+            feeding = "maker"; // nothing else; whatever the maker's service sends goes to the page
+        }
+        MicProbe.out("robot microphone: the page started listening (" + why + "), using "
+                + ("array".equals(feeding) ? "the mic array, recorded by the app" : "the maker's speech service")
+                + "; connected to " + connected.size() + " of " + targets.size() + " copies of it, its audio "
+                + (makerSending ? "is arriving" : everHeard ? "arrived before but not now" : "hasn't arrived yet"));
+    }
+
+    void fromArray(byte[] mono) {
+        Sink to = sink;
+        if (to == null || !"array".equals(feeding)) return;
+        forwardedBytes += mono.length;
+        to.onPcm(mono);
     }
 
     void stopListening(String why) {
+        if (array != null) array.stop();
         if (sink == null) return;
         sink = null;
-        MicProbe.out("robot microphone: the page stopped listening (" + why + "); " + forwardedBytes + " bytes went to it");
+        String was = feeding;
+        feeding = "none";
+        MicProbe.out("robot microphone: the page stopped listening (" + why + "); " + forwardedBytes + " bytes went to it from "
+                + ("array".equals(was) ? "the mic array" : "the maker's speech service"));
     }
 
     String status() {
-        return "{\"available\":" + available + ",\"connected\":" + connected.size() + ",\"heard\":" + everHeard
-                + ",\"listening\":" + (sink != null) + "}";
+        return "{\"available\":" + available + ",\"preferred\":" + preferred() + ",\"connected\":" + connected.size()
+                + ",\"heard\":" + everHeard + ",\"listening\":" + (sink != null) + ",\"feeding\":\"" + feeding + "\"}";
     }
 }

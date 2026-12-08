@@ -710,6 +710,13 @@ public class MainActivity extends Activity {
             return m != null && m.available;
         }
 
+        /** On the robot (app 1.8): use start() rather than the WebView's microphone, whose recording there is silent. */
+        @JavascriptInterface
+        public boolean preferred() {
+            RobotMic m = RobotMic.instance;
+            return m != null && m.preferred();
+        }
+
         @JavascriptInterface
         public String status() {
             RobotMic m = RobotMic.instance;
