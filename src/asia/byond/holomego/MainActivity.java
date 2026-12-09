@@ -651,6 +651,23 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String version() { return versionName(); }
 
+        /**
+         * Robot settings on the kiosk page (behind the staff PIN) have "Exit HoloMe GO" (user, 9 Dec 2026:
+         * staff were struggling to leave the app, e.g. to reach Android's Wi-Fi settings). Same as the
+         * corner menu's Exit. Only the page from this app's own server may call it.
+         */
+        @JavascriptInterface
+        public void exitApp() {
+            main.post(() -> {
+                if (!fromOurServer()) {
+                    Diag.log("exit: ignored a request from a page that isn't ours");
+                    return;
+                }
+                Diag.log("exit: staff closed the app from Robot settings");
+                finishAndRemoveTask();
+            });
+        }
+
         @JavascriptInterface
         public void checkAndInstall() {
             main.post(() -> {
