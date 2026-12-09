@@ -25,15 +25,18 @@ import java.nio.ByteOrder;
  *
  * Reading another app's files on /sdcard needs Android's "All files access" for HoloMe GO, which staff switch on
  * once (the app asks, and the corner menu has a button). The page keeps its microphone open between questions, so
- * while it does, the saving starts again in a new file every minute and the old files are deleted (about 20 MB at
- * most). If the app stopped while it was saving, the next start stops it and cleans up.
+ * while it does, the saving moves to a new file (and the old one is deleted) after a minute, at a moment when nobody
+ * is talking, so no question is cut: the switch leaves a gap of about a second. If the app stopped while it was
+ * saving, the next start stops it and cleans up.
  */
 final class SavedAudioTap {
     static final String ACTION = "com.csjbot.aiui.action";
     static final String ROOT = "/sdcard/vtn/cae/";
     static final String[] DIRS = { "alsaRawAudio", "alsaRecAudio", "caeOutPutAudio", "caeVadAudio" };
     static final int CHANNELS = 8; // the maker's recorder: card AIUI, 8 channels, 16 kHz, 16-bit
-    static final long SEGMENT_MS = 60_000; // a new file every minute; about 20 MB on the robot at most
+    static final long SEGMENT_MS = 60_000;      // after a minute, a new file at the next quiet moment
+    static final long QUIET_MS = 1_500;         // nobody talking for this long
+    static final long MAX_SEGMENT_MS = 600_000; // and after ten minutes even if it's never quiet (about 190 MB)
     static final long FIND_MS = 3_000;
     static final String PREF = "makerSavingSince";
 
@@ -88,23 +91,23 @@ final class SavedAudioTap {
     void run(ArrayRecorder.Out out, Failed failed) {
         try {
             mixer.begin();
-            boolean first = true;
+            String previous = null;
             while (running) {
-                File file = find();
+                File file = find(previous);
                 if (!running) return;
                 if (file == null) {
                     MicProbe.out("robot microphone: the maker's service didn't start saving (no new file in " + ROOT + DIRS[0] + " after 3 s)");
                     failed.failed("no saved audio");
                     return;
                 }
-                if (first) MicProbe.out("robot microphone: reading the maker's saved audio from " + file.getName());
-                first = false;
-                read(file, out);
-                if (!running) return;
-                // The page keeps its microphone open between questions, so the saving can run for a long time:
-                // every SEGMENT_MS it starts again in a new file and the old ones are deleted.
-                stopSaving();
-                Thread.sleep(700);
+                if (previous == null) MicProbe.out("robot microphone: reading the maker's saved audio from " + file.getName());
+                boolean switching = read(file, out);
+                if (!switching) return;
+                // The old file is closed and read to its end: delete it, then start a new one. The maker's service names
+                // files to the second, so the new one waits for the next second (or it would overwrite the old one).
+                delete(file.getName());
+                previous = file.getName();
+                Thread.sleep(1050 - System.currentTimeMillis() % 1000);
                 startedAt = System.currentTimeMillis();
                 prefs.edit().putLong(PREF, startedAt).apply();
                 app.sendBroadcast(new Intent(ACTION).putExtra("start", true));
@@ -118,31 +121,51 @@ final class SavedAudioTap {
         }
     }
 
-    /** Waits up to FIND_MS for the file the maker's service starts after the start command. */
-    File find() throws InterruptedException {
+    /** Waits up to FIND_MS for the file the maker's service starts after the start command (not the one before). */
+    File find(String previous) throws InterruptedException {
         File file = null;
         long until = SystemClock.elapsedRealtime() + FIND_MS;
-        while (running && file == null && SystemClock.elapsedRealtime() < until) {
+        while (running && SystemClock.elapsedRealtime() < until) {
             file = newest(new File(ROOT + DIRS[0]));
-            if (file == null) Thread.sleep(100);
+            if (file != null && !file.getName().equals(previous)) return file;
+            Thread.sleep(100);
         }
-        return file;
+        return null;
     }
 
-    /** Reads one file as it grows, for up to SEGMENT_MS, and mixes it to the page. */
-    void read(File file, ArrayRecorder.Out out) throws Exception {
+    /**
+     * Reads one file as it grows and mixes it to the page. The page keeps its microphone open between questions, so
+     * after SEGMENT_MS this waits for a quiet moment (QUIET_MS with nobody talking), then stops the saving and reads
+     * what's left: true when it stopped for a new file, false when listening ended.
+     */
+    boolean read(File file, ArrayRecorder.Out out) throws Exception {
         int frame = CHANNELS * 2;
         byte[] bytes = new byte[ArrayRecorder.RATE / 20 * frame]; // 50 ms
         short[] buf = new short[bytes.length / 2];
         long started = SystemClock.elapsedRealtime();
+        long stoppedAt = 0, grewAt = started;
         try (RandomAccessFile r = new RandomAccessFile(file, "r")) {
             long pos = 0;
-            while (running && SystemClock.elapsedRealtime() - started < SEGMENT_MS) {
+            while (running) {
+                long now = SystemClock.elapsedRealtime();
+                if (stoppedAt == 0) {
+                    long age = now - started;
+                    long quiet = mixer.quietForMs();
+                    if (age >= MAX_SEGMENT_MS || (age >= SEGMENT_MS && quiet >= QUIET_MS)) {
+                        MicProbe.out("robot microphone: a new file for the maker's saved audio after " + age / 1000 + " s"
+                                + (quiet >= QUIET_MS ? ", in a quiet moment" : " (it was never quiet for long)"));
+                        app.sendBroadcast(new Intent(ACTION).putExtra("start", false));
+                        stoppedAt = now;
+                    }
+                } else if (now - grewAt > 250 || now - stoppedAt > 1500) {
+                    return true; // the old file has stopped growing: everything in it has been read
+                }
                 long avail = r.length() - pos;
                 if (avail < frame * 160) { // under 10 ms waiting
                     Thread.sleep(30);
                     continue;
                 }
+                grewAt = now;
                 if (avail > (long) ArrayRecorder.RATE * frame) {
                     // More than a second behind: skip to the last 200 ms.
                     pos += avail - (long) ArrayRecorder.RATE / 5 * frame;
@@ -158,6 +181,19 @@ final class SavedAudioTap {
                 mixer.feed(buf, want / 2, out);
             }
         }
+        return false;
+    }
+
+    /** Deletes one saved set (the same name in each of the maker's four folders). */
+    void delete(String name) {
+        int count = 0;
+        long size = 0;
+        for (String d : DIRS) {
+            File f = new File(ROOT + d, name);
+            long len = f.length();
+            if (f.exists() && f.delete()) { count++; size += len; }
+        }
+        MicProbe.out("robot microphone: deleted the maker's saved audio " + name + " (" + count + " file(s), " + size / 1024 + " KB)");
     }
 
     /** The newest .pcm in a folder, made since this listen started (the file names only go to the second). */

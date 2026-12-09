@@ -154,6 +154,8 @@ final class ArrayRecorder {
     double[] pick;
     long pickFrames;
     float env = 1f;
+    float floor = 1e9f;   // the quietest recent level (before the gain): background noise
+    volatile long quietSince; // SystemClock.elapsedRealtime() since nothing louder than the background; 0 = sound now
 
     /** Before the first block of a new listen: choose the channels again, from the start. */
     synchronized void begin() {
@@ -162,6 +164,14 @@ final class ArrayRecorder {
         pick = new double[channels];
         pickFrames = 0;
         env = 1f;
+        floor = 1e9f;
+        quietSince = 0;
+    }
+
+    /** How long there has been nothing louder than the background noise (nobody talking, the guide quiet). */
+    long quietForMs() {
+        long since = quietSince;
+        return since == 0 ? 0 : android.os.SystemClock.elapsedRealtime() - since;
     }
 
     /** One block of interleaved 16-bit frames (n samples, all channels): levels, channel choice, one channel out. */
@@ -185,13 +195,14 @@ final class ArrayRecorder {
         byte[] mono = new byte[f * 2];
         int used = 0;
         for (boolean b : chosen) if (b) used++;
-        double blockSum = 0;
+        double blockSum = 0, rawSum = 0;
         int blockPeak = 0;
         float g = gain;
         for (int i = 0; i < f; i++) {
             float s = 0;
             for (int c = 0; c < channels; c++) if (chosen[c]) s += buf[i * channels + c];
             s /= Math.max(1, used);
+            rawSum += (double) s * s;
             env = Math.max(Math.abs(s), env * 0.99995f);
             // Loud sound turns the level down at once (no clipping when someone starts talking after a quiet spell).
             if (Math.abs(s) * g > LIMIT) g = LIMIT / Math.abs(s);
@@ -205,6 +216,14 @@ final class ArrayRecorder {
             outSum += blockSum;
             outPeak = Math.max(outPeak, blockPeak);
             outFrames += f;
+        }
+        // Quiet = within 8 dB of the background noise, which follows the quietest blocks (and creeps up slowly).
+        float raw = (float) Math.sqrt(rawSum / f);
+        floor = raw < floor ? raw : floor * 1.01f;
+        if (raw <= Math.max(floor * 2.5f, 3f)) {
+            if (quietSince == 0) quietSince = android.os.SystemClock.elapsedRealtime();
+        } else {
+            quietSince = 0;
         }
         // Even out the level: aim for peaks near -10 dBFS, at most MAX_GAIN louder; down at once, up slowly.
         float want = Math.max(1f, Math.min(MAX_GAIN, 10000f / Math.max(env, 1f)));
