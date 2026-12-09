@@ -51,7 +51,11 @@ final class RobotMic implements MicTapService.Listener {
     volatile int chosenUid = -1;
     /** The robot's mic array, recorded by the app itself when the maker's service isn't sending (1.8). */
     final ArrayRecorder array;
-    /** What the page gets while it listens: "maker" (the maker's speech service), "array" or "none". */
+    /** The maker's saved audio, read from its files while its service holds the mic array (1.10). */
+    final SavedAudioTap saved;
+    /** Called (on the worker thread) when listening needs "All files access" and it is off: the app asks staff. */
+    static volatile Runnable needsFilesAccess;
+    /** What the page gets while it listens: "maker" (the maker's speech service), "array", "saved" or "none". */
     volatile String feeding = "none";
     volatile long lastVendorAudioAt;
     long lastQuietReport;
@@ -82,9 +86,12 @@ final class RobotMic implements MicTapService.Listener {
         lastQuietReport = SystemClock.elapsedRealtime();
         android.media.AudioDeviceInfo device = ArrayRecorder.find(app);
         array = device == null ? null : new ArrayRecorder(device);
-        available = array != null;
+        saved = targets.isEmpty() ? null : new SavedAudioTap(app);
+        if (saved != null) saved.cleanUpAfterCrash();
+        available = array != null || saved != null;
         MicProbe.out("robot microphone: " + (array == null ? "no mic array among Android's inputs" : "mic array " + array.describe())
-                + "; maker's speech service installed in " + targets.size() + " app(s)");
+                + "; maker's speech service installed in " + targets.size() + " app(s)"
+                + (targets.isEmpty() ? "" : "; \"All files access\" (for its saved audio) " + (SavedAudioTap.allowed() ? "on" : "off")));
     }
 
     /** True on the robot: the page should use this rather than the WebView's own microphone. */
@@ -104,7 +111,7 @@ final class RobotMic implements MicTapService.Listener {
                 MicProbe.out("maker's speech service " + t.flattenToShortString() + ": " + e);
             }
         }
-        available = !connected.isEmpty() || array != null;
+        available = !connected.isEmpty() || array != null || saved != null;
         if (connected.size() < targets.size()) worker.postDelayed(this::connectAll, RETRY_MS);
         if (!targets.isEmpty() && (connected.size() != before || before == 0)) {
             MicProbe.out("robot microphone: connected to " + connected.size() + " of " + targets.size()
@@ -220,6 +227,8 @@ final class RobotMic implements MicTapService.Listener {
             }
         }
         String arrayLine = array == null ? null : array.takeReport();
+        String savedLine = saved == null ? null : saved.mixer.takeReport();
+        if (savedLine != null) arrayLine = (arrayLine == null ? "" : arrayLine + "; ") + "from the maker's saved audio: " + savedLine;
         if (arrayLine != null) {
             MicProbe.out("robot microphone, last 10 s (" + (sink != null ? "the page is listening" : "not listening") + "): " + arrayLine);
             lastQuietReport = now;
@@ -249,34 +258,51 @@ final class RobotMic implements MicTapService.Listener {
             feeding = "maker";
         } else if (array != null && array.start(this::fromArray)) {
             feeding = "array";
+        } else if (saved != null && saved.start(this::fromArray, this::savedFailed)) {
+            feeding = "saved"; // the maker's service holds the mic: read what it saves
         } else {
             feeding = "maker"; // nothing else; whatever the maker's service sends goes to the page
+            Runnable ask = needsFilesAccess;
+            if (saved != null && !SavedAudioTap.allowed() && ask != null) ask.run();
         }
         MicProbe.out("robot microphone: the page started listening (" + why + "), using "
-                + ("array".equals(feeding) ? "the mic array, recorded by the app" : "the maker's speech service")
+                + ("array".equals(feeding) ? "the mic array, recorded by the app"
+                        : "saved".equals(feeding) ? "the maker's saved audio" : "the maker's speech service")
                 + "; connected to " + connected.size() + " of " + targets.size() + " copies of it, its audio "
                 + (makerSending ? "is arriving" : everHeard ? "arrived before but not now" : "hasn't arrived yet"));
     }
 
     void fromArray(byte[] mono) {
         Sink to = sink;
-        if (to == null || !"array".equals(feeding)) return;
+        if (to == null || !("array".equals(feeding) || "saved".equals(feeding))) return;
         forwardedBytes += mono.length;
         to.onPcm(mono);
     }
 
+    /** The saved-audio route didn't work: whatever the maker's service sends over its tap goes to the page. */
+    void savedFailed(String why) {
+        if ("saved".equals(feeding)) feeding = "maker";
+    }
+
+    /** The package of the maker's speech service to force-stop: a copy we're connected to, else the first installed. */
+    String makerPackage() {
+        for (ComponentName c : connected.keySet()) return c.getPackageName();
+        return targets.isEmpty() ? null : targets.get(0).getPackageName();
+    }
+
     void stopListening(String why) {
         if (array != null) array.stop();
+        if (saved != null) saved.stop();
         if (sink == null) return;
         sink = null;
         String was = feeding;
         feeding = "none";
         MicProbe.out("robot microphone: the page stopped listening (" + why + "); " + forwardedBytes + " bytes went to it from "
-                + ("array".equals(was) ? "the mic array" : "the maker's speech service"));
+                + ("array".equals(was) ? "the mic array" : "saved".equals(was) ? "the maker's saved audio" : "the maker's speech service"));
     }
 
     String status() {
         return "{\"available\":" + available + ",\"preferred\":" + preferred() + ",\"connected\":" + connected.size()
-                + ",\"heard\":" + everHeard + ",\"listening\":" + (sink != null) + ",\"feeding\":\"" + feeding + "\"}";
+                + ",\"filesAccess\":" + SavedAudioTap.allowed() + ",\"heard\":" + everHeard + ",\"listening\":" + (sink != null) + ",\"feeding\":\"" + feeding + "\"}";
     }
 }

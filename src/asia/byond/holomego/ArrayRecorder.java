@@ -24,6 +24,7 @@ final class ArrayRecorder {
     static final int RATE = 16000;
     static final int PICK_FRAMES = RATE * 4 / 10; // the first 0.4 s decide which channels to use
     static final float MAX_GAIN = 8f;
+    static final float LIMIT = 24000f; // about -3 dBFS
 
     interface Out { void pcm(byte[] mono); }
 
@@ -62,14 +63,23 @@ final class ArrayRecorder {
     }
 
     ArrayRecorder(AudioDeviceInfo device) {
+        this(device, Math.max(1, Math.min(maxChannels(device), 16)));
+    }
+
+    /** Only the mixing (channel choice, averaging, level), for audio that comes from elsewhere (SavedAudioTap). */
+    ArrayRecorder(int channels) {
+        this(null, channels);
+    }
+
+    private ArrayRecorder(AudioDeviceInfo device, int channels) {
         this.device = device;
-        this.channels = Math.max(1, Math.min(maxChannels(device), 16));
+        this.channels = channels;
         sum = new double[channels];
         peak = new int[channels];
     }
 
     String describe() {
-        return "#" + device.getId() + " \"" + device.getProductName() + "\", " + channels + " channels";
+        return device == null ? channels + " channels" : "#" + device.getId() + " \"" + device.getProductName() + "\", " + channels + " channels";
     }
 
     /** Opens the array and starts sending; false (and why, in the log) when Android won't open it. */
@@ -103,8 +113,7 @@ final class ArrayRecorder {
             MicProbe.out("robot microphone: the mic array opened but won't record");
             return false;
         }
-        chosen = null;
-        gain = 1f;
+        begin();
         running = true;
         thread = new Thread(() -> loop(r, out), "HoloMeGO-array");
         thread.start();
@@ -119,9 +128,6 @@ final class ArrayRecorder {
 
     void loop(AudioRecord r, Out out) {
         short[] buf = new short[RATE / 20 * channels]; // 50 ms
-        double[] pick = new double[channels];
-        long pickFrames = 0;
-        float env = 1f;
         try {
             while (running) {
                 int n = r.read(buf, 0, buf.length);
@@ -132,46 +138,7 @@ final class ArrayRecorder {
                     }
                     continue;
                 }
-                int f = n / channels;
-                synchronized (this) {
-                    for (int i = 0; i < f * channels; i++) {
-                        int c = i % channels, v = buf[i];
-                        sum[c] += (double) v * v;
-                        if (Math.abs(v) > peak[c]) peak[c] = Math.abs(v);
-                    }
-                    frames += f;
-                }
-                if (chosen == null) {
-                    for (int i = 0; i < f * channels; i++) pick[i % channels] += (double) buf[i] * buf[i];
-                    pickFrames += f;
-                    if (pickFrames < PICK_FRAMES) continue;
-                    chosen = choose(pick, pickFrames);
-                }
-                byte[] mono = new byte[f * 2];
-                int used = 0;
-                for (boolean b : chosen) if (b) used++;
-                double blockSum = 0;
-                int blockPeak = 0;
-                for (int i = 0; i < f; i++) {
-                    float s = 0;
-                    for (int c = 0; c < channels; c++) if (chosen[c]) s += buf[i * channels + c];
-                    s /= Math.max(1, used);
-                    env = Math.max(Math.abs(s), env * 0.9995f);
-                    int o = (int) Math.max(-32768, Math.min(32767, s * gain));
-                    mono[2 * i] = (byte) o;
-                    mono[2 * i + 1] = (byte) (o >> 8);
-                    blockSum += (double) o * o;
-                    blockPeak = Math.max(blockPeak, Math.abs(o));
-                }
-                synchronized (this) {
-                    outSum += blockSum;
-                    outPeak = Math.max(outPeak, blockPeak);
-                    outFrames += f;
-                }
-                // Even out the level: aim for peaks near -10 dBFS, at most MAX_GAIN louder.
-                float want = Math.max(1f, Math.min(MAX_GAIN, 10000f / Math.max(env, 1f)));
-                gain += (want - gain) * 0.2f;
-                out.pcm(mono);
+                feed(buf, n, out);
             }
         } catch (Throwable e) {
             MicProbe.out("robot microphone: the mic array recording stopped: " + e);
@@ -181,6 +148,68 @@ final class ArrayRecorder {
             running = false;
             MicProbe.out("robot microphone: stopped recording the mic array");
         }
+    }
+
+    // What the mixing remembers while one listen lasts.
+    double[] pick;
+    long pickFrames;
+    float env = 1f;
+
+    /** Before the first block of a new listen: choose the channels again, from the start. */
+    synchronized void begin() {
+        chosen = null;
+        gain = 1f;
+        pick = new double[channels];
+        pickFrames = 0;
+        env = 1f;
+    }
+
+    /** One block of interleaved 16-bit frames (n samples, all channels): levels, channel choice, one channel out. */
+    void feed(short[] buf, int n, Out out) {
+        int f = n / channels;
+        if (f <= 0) return;
+        synchronized (this) {
+            for (int i = 0; i < f * channels; i++) {
+                int c = i % channels, v = buf[i];
+                sum[c] += (double) v * v;
+                if (Math.abs(v) > peak[c]) peak[c] = Math.abs(v);
+            }
+            frames += f;
+        }
+        if (chosen == null) {
+            for (int i = 0; i < f * channels; i++) pick[i % channels] += (double) buf[i] * buf[i];
+            pickFrames += f;
+            if (pickFrames < PICK_FRAMES) return;
+            chosen = choose(pick, pickFrames);
+        }
+        byte[] mono = new byte[f * 2];
+        int used = 0;
+        for (boolean b : chosen) if (b) used++;
+        double blockSum = 0;
+        int blockPeak = 0;
+        float g = gain;
+        for (int i = 0; i < f; i++) {
+            float s = 0;
+            for (int c = 0; c < channels; c++) if (chosen[c]) s += buf[i * channels + c];
+            s /= Math.max(1, used);
+            env = Math.max(Math.abs(s), env * 0.99995f);
+            // Loud sound turns the level down at once (no clipping when someone starts talking after a quiet spell).
+            if (Math.abs(s) * g > LIMIT) g = LIMIT / Math.abs(s);
+            int o = (int) Math.max(-32768, Math.min(32767, s * g));
+            mono[2 * i] = (byte) o;
+            mono[2 * i + 1] = (byte) (o >> 8);
+            blockSum += (double) o * o;
+            blockPeak = Math.max(blockPeak, Math.abs(o));
+        }
+        synchronized (this) {
+            outSum += blockSum;
+            outPeak = Math.max(outPeak, blockPeak);
+            outFrames += f;
+        }
+        // Even out the level: aim for peaks near -10 dBFS, at most MAX_GAIN louder; down at once, up slowly.
+        float want = Math.max(1f, Math.min(MAX_GAIN, 10000f / Math.max(env, 1f)));
+        gain = want < g ? want : g + (want - g) * 0.05f;
+        out.pcm(mono);
     }
 
     boolean[] choose(double[] pick, long pickFrames) {

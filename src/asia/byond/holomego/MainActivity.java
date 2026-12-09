@@ -157,6 +157,81 @@ public class MainActivity extends Activity {
     /** After an update Android stops the app; from Android 10 it may only reopen itself with "Display over other apps". */
     boolean canReopenItself() { return Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this); }
 
+    // ---------- the robot maker's speech service (RobotMic.java, SavedAudioTap.java) ----------
+
+    AlertDialog filesAccessQuestion;
+    long filesAccessAskedAt;   // SystemClock.elapsedRealtime() of the last question; 0 = not asked yet
+    Boolean filesAccessWas;
+
+    /** On the robot: the maker's speech service is installed. */
+    boolean hasMakerSpeech() {
+        RobotMic m = RobotMic.instance;
+        return m != null && m.makerPackage() != null;
+    }
+
+    /** On the robot, "All files access" is off, so the app can't read the maker's saved microphone audio. */
+    boolean needsFilesAccess() {
+        RobotMic m = RobotMic.instance;
+        return Build.VERSION.SDK_INT >= 30 && m != null && m.saved != null && !SavedAudioTap.allowed();
+    }
+
+    /**
+     * Asks staff to switch on "All files access" (user, 9 Dec 2026: "can we add a prompt that opens the android
+     * menu to allow the all file access"): a few seconds after each start until it's on, and when someone taps
+     * the microphone without it (at most every 10 minutes).
+     */
+    void askForFilesAccess(String why) {
+        if (!needsFilesAccess() || isFinishing()) return;
+        if (filesAccessQuestion != null && filesAccessQuestion.isShowing()) return;
+        long now = SystemClock.elapsedRealtime();
+        if (filesAccessAskedAt != 0 && now - filesAccessAskedAt < 10 * 60_000) return;
+        filesAccessAskedAt = now;
+        Diag.log("files access: asking staff to switch it on (" + why + ")");
+        filesAccessQuestion = new AlertDialog.Builder(this)
+                .setTitle("Let HoloMe GO hear the robot's microphone")
+                .setMessage("For tap-to-talk, HoloMe GO reads the robot's microphone through the robot's own speech service. "
+                        + "Android needs to allow this once:\n\n1. Tap Open settings.\n2. Switch on HoloMe GO (\"Allow access to manage all files\").\n3. Go back to HoloMe GO.")
+                .setPositiveButton("Open settings", (d, w) -> openFilesAccessSettings())
+                .setNegativeButton("Not now", (d, w) -> Diag.log("files access: staff said not now"))
+                .show();
+    }
+
+    void openFilesAccessSettings() {
+        Diag.log("files access: opening Android's setting");
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())));
+            Toast.makeText(this, "Switch on HoloMe GO, then go back.", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                Toast.makeText(this, "Find HoloMe GO, switch it on, then go back.", Toast.LENGTH_LONG).show();
+            } catch (Exception e2) {
+                Toast.makeText(this, "Open Settings > Apps > Special app access > All files access > HoloMe GO.", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    /**
+     * Opens Android's App info for the maker's speech service, where staff tap Force stop (user, 9 Dec 2026). While
+     * it runs it holds the robot's microphone; once it's stopped the app records the mic array itself. A restart of
+     * the robot starts it again.
+     */
+    void openMakerSpeechSettings(String from) {
+        RobotMic m = RobotMic.instance;
+        String pkg = m == null ? null : m.makerPackage();
+        if (pkg == null) {
+            Toast.makeText(this, "The robot's speech service isn't on this device.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Diag.log("maker's speech service: staff opened its App info to force-stop it (" + from + ", " + pkg + ")");
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg)));
+            Toast.makeText(this, "Tap Force stop, then OK, then go back to HoloMe GO.", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Open Settings > Apps, find " + pkg + " and tap Force stop.", Toast.LENGTH_LONG).show();
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -441,6 +516,11 @@ public class MainActivity extends Activity {
         Diag.log("onResume");
         if (web != null) web.onResume();
         if (updateReady != null) askWhenIdle();
+        if (RobotMic.instance != null && RobotMic.instance.saved != null) {
+            boolean on = SavedAudioTap.allowed();
+            if (filesAccessWas == null || filesAccessWas != on) Diag.log("files access (for the robot's microphone): " + (on ? "on" : "off"));
+            filesAccessWas = on;
+        }
     }
 
     @Override
@@ -502,6 +582,8 @@ public class MainActivity extends Activity {
         });
         main.postDelayed(pageStateEveryMinute, 60_000);
         MicProbe.start(this, 8_000);
+        RobotMic.needsFilesAccess = () -> main.post(() -> askForFilesAccess("tap to talk"));
+        main.postDelayed(() -> askForFilesAccess("start"), 20_000);
     }
 
     final Runnable pageStateEveryMinute = new Runnable() {
@@ -569,6 +651,8 @@ public class MainActivity extends Activity {
         info.setPadding(0, pad, 0, 0);
         info.setText("HoloMe GO " + versionName() + "\nShowing " + url() + "\nMicrophone: " + (hasMic() ? "allowed" : "not allowed")
                 + "\nReopens by itself after an update: " + (canReopenItself() ? "yes" : "no, allow it below")
+                + (RobotMic.instance != null && RobotMic.instance.saved != null
+                        ? "\nRobot microphone, All files access: " + (SavedAudioTap.allowed() ? "on" : "off, allow it below") : "")
                 + "\nDiagnostics ID: " + (diag == null ? "?" : diag.deviceId()) + " (omar.byond.asia/holomegoapk/diag)");
         box.addView(info);
 
@@ -598,6 +682,19 @@ public class MainActivity extends Activity {
             box.addView(reopenButton);
         }
 
+        Button filesButton = null;
+        if (needsFilesAccess()) {
+            filesButton = new Button(this);
+            filesButton.setText("Let HoloMe GO hear the robot's microphone");
+            box.addView(filesButton);
+        }
+        Button makerButton = null;
+        if (hasMakerSpeech()) {
+            makerButton = new Button(this);
+            makerButton.setText("Force-stop the robot's speech service");
+            box.addView(makerButton);
+        }
+
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
 
@@ -625,6 +722,8 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Open Settings > Apps > HoloMe GO > Display over other apps.", Toast.LENGTH_LONG).show();
             }
         });
+        if (filesButton != null) filesButton.setOnClickListener(v -> { menu.dismiss(); openFilesAccessSettings(); });
+        if (makerButton != null) makerButton.setOnClickListener(v -> { menu.dismiss(); openMakerSpeechSettings("corner menu"); });
         shotButton.setOnClickListener(v -> {
             menu.dismiss();
             // After the menu has gone, so the picture shows the page.
@@ -665,6 +764,32 @@ public class MainActivity extends Activity {
                 }
                 Diag.log("exit: staff closed the app from Robot settings");
                 finishAndRemoveTask();
+            });
+        }
+
+        /** Robot settings (1.10): the robot maker's speech service is on this device. */
+        @JavascriptInterface
+        public boolean hasMakerSpeech() { return MainActivity.this.hasMakerSpeech(); }
+
+        /** Robot settings (1.10): opens Android's App info for it, where staff tap Force stop. */
+        @JavascriptInterface
+        public void openMakerSpeech() {
+            main.post(() -> {
+                if (!fromOurServer()) { Diag.log("maker's speech service: ignored a page that isn't ours"); return; }
+                openMakerSpeechSettings("Robot settings");
+            });
+        }
+
+        /** Robot settings (1.10): false while "All files access" (for the robot's microphone) is still off. */
+        @JavascriptInterface
+        public boolean filesAccess() { return !needsFilesAccess(); }
+
+        /** Robot settings (1.10): opens Android's "All files access" switch for HoloMe GO. */
+        @JavascriptInterface
+        public void openFilesAccess() {
+            main.post(() -> {
+                if (!fromOurServer()) { Diag.log("files access: ignored a page that isn't ours"); return; }
+                openFilesAccessSettings();
             });
         }
 

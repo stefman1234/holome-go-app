@@ -23,6 +23,10 @@
     <!-- Microphone check (MicProbe.java): Android 11+ hides other apps unless asked, and the check
          looks for the robot maker's speech service, which reads the robot's microphone array. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- The robot's microphone (SavedAudioTap.java): while the maker's speech service holds the mic array, it
+         saves what it hears to /sdcard/vtn/cae when asked, and the app reads that. Reading another app's files
+         needs "All files access", which staff switch on once when the app asks. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <application
         android:label="HoloMe GO 1.0"

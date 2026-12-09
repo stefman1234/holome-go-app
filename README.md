@@ -81,6 +81,16 @@ silent. omar's `public/holomego/robot-mic.js` uses the bridge straight away when
 this is the robot, and elsewhere only when the page's real microphone fails, so tablets and phones
 keep their own microphone.
 
+While the maker's speech service runs, Android can't open the array and the service only passes on audio
+after its wake word. From 1.10 the app then asks the service to save what it hears (the broadcast
+`com.csjbot.aiui.action`, `start` true/false), reads the raw 8-channel file in `/sdcard/vtn/cae/alsaRawAudio/`
+as it grows and mixes it the same way (`SavedAudioTap.java`). The saving restarts in a new file every minute
+while the page keeps listening, and the app deletes the files it caused. This needs Android's **All files
+access** for HoloMe GO: the app asks after each start until it's on, and when someone taps the microphone
+without it; the corner menu and the kiosk's staff screens have a button too. They also have **Force-stop the
+robot's speech service**, which opens that app's Android page; with it stopped, the app records the array
+itself. A restart of the robot starts the service again.
+
 ## Building
 
 ```bash
